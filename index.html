@@ -27,9 +27,14 @@ button:hover{border-color:var(--mute)}
 button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
 .sp{flex:1}
+#kakao{display:none;align-items:center;gap:10px;flex-wrap:wrap;padding:10px max(3vw,16px);background:#fff4d6;color:#3a2a00;font-size:14px}
+#kakao.on{display:flex}
+#kakao a{background:#1b1b1c;color:#fff;text-decoration:none;padding:10px 14px;border-radius:10px;font-weight:700;white-space:nowrap}
+
 #arbtn{position:absolute;right:max(3vw,16px);bottom:12px;background:var(--acc);color:#fff;border:0;font-weight:700;padding:0 20px}
 @media(max-width:600px){h1{font-size:19px}button{padding:0 12px;font-size:14px}.hint{display:none}}
 </style></head><body>
+<div id="kakao"><span>카카오톡 안에서는 AR이 동작하지 않을 수 있습니다.</span><a id="kakaoOpen" href="#">기본 브라우저로 열기</a></div>
 <header>
   <h1>type A</h1>
   <span class="meta">외형 크기 <b>161 × 235 × 164 mm</b> (가로 × 높이 × 깊이)</span>
@@ -68,6 +73,17 @@ button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:
     const hit = mv.positionAndNormalFromPoint(e.clientX, e.clientY);
     if (hit) mv.cameraTarget = hit.position.toString();
   });
+}
+</script>
+<script>
+{
+  const ua = navigator.userAgent || '';
+  if (/KAKAOTALK/i.test(ua)) {
+    const ext = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+    document.getElementById('kakao').classList.add('on');
+    document.getElementById('kakaoOpen').href = ext;
+    location.href = ext;
+  }
 }
 </script>
 </body></html>
