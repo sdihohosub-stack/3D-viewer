@@ -44,9 +44,18 @@ def main(files_json, out_dir, state_json, site):
     tpl = open(os.path.join(TPL, 'project.html'), encoding='utf-8').read()
 
     by_project = {}
+    skipped = []
     for f in files:
-        if not os.path.exists(os.path.join(out_dir, f['id'], 'model.glb')):
+        fresh = os.path.exists(os.path.join(out_dir, f['id'], 'model.glb'))
+        ms = state['models'].get(f['id'])
+        p = state['projects'].get(f['project'])
+        reusable = (ms and p and ms.get('project') == f['project'] and ms.get('modified') == f['modified']
+                    and ms.get('meta') and all(os.path.exists(os.path.join(site, 'p', p['slug'], 'm', f"{ms['slug']}.{k}.enc"))
+                                               for k in ('glb', 'usdz', 'png')))
+        if not fresh and not reusable:
+            skipped.append(f['title'])
             continue
+        f['_fresh'] = fresh
         by_project.setdefault(f['project'], []).append(f)
 
     report = {}
@@ -72,10 +81,14 @@ def main(files_json, out_dir, state_json, site):
             if not ms or ms.get('project') != pname:
                 ms = state['models'][f['id']] = dict(slug=secrets.token_hex(8), project=pname, modified=None)
             src = os.path.join(out_dir, f['id'])
-            meta = json.load(open(os.path.join(src, 'meta.json')))
             targets = {'glb': 'model.glb', 'usdz': 'model.usdz', 'png': 'thumb.png'}
-            stale = ms.get('modified') != f['modified'] or not all(
-                os.path.exists(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc")) for k in targets)
+            if f['_fresh']:
+                meta = json.load(open(os.path.join(src, 'meta.json')))
+                ms['meta'] = meta
+            else:
+                meta = ms['meta']
+            stale = f['_fresh'] and (ms.get('modified') != f['modified'] or not all(
+                os.path.exists(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc")) for k in targets))
             if stale:
                 for k, fn in targets.items():
                     data = open(os.path.join(src, fn), 'rb').read()
@@ -95,7 +108,9 @@ def main(files_json, out_dir, state_json, site):
                 os.remove(os.path.join(pdir, 'm', fn))
         report[pname] = dict(slug=p['slug'], password=p['password'], models=len(models), updated=written)
 
+    # projects whose folder no longer has any publishable file: leave pages as they are
     json.dump(state, open(state_json, 'w'), ensure_ascii=False, indent=1)
+    report['_skipped_not_converted'] = skipped
     print(json.dumps(report, ensure_ascii=False, indent=1))
 
 
