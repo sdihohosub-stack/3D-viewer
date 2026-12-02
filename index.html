@@ -36,7 +36,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:
 </header>
 <main>
   <div id="load">3D 모델을 불러오는 중…</div>
-  <model-viewer id="mv" src="type_A.glb" ios-src="type_A.usdz" ar ar-modes="webxr scene-viewer quick-look" ar-scale="fixed" alt="type A 3D 모델" camera-controls touch-action="none" auto-rotate auto-rotate-delay="1500" rotation-per-second="20deg"
+  <model-viewer id="mv" src="type_A.glb" ios-src="type_A.usdz" ar ar-modes="scene-viewer webxr quick-look" ar-scale="fixed" alt="type A 3D 모델" camera-controls touch-action="none" auto-rotate auto-rotate-delay="1500" rotation-per-second="20deg"
     shadow-intensity="0.9" shadow-softness="0.8" exposure="0.85" tone-mapping="aces" environment-image="legacy"
     camera-orbit="-35deg 72deg auto" interaction-prompt="none" interpolation-decay="120"><button slot="ar-button" id="arbtn">AR로 보기</button></model-viewer>
   <div class="hint">드래그: 회전 · 휠/핀치: 확대 · 우클릭 드래그/두 손가락: 이동 · 더블클릭: 그 지점으로 초점</div>
