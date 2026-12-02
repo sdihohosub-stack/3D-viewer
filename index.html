@@ -1,89 +1,15 @@
 <!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>type A 3D 뷰어</title>
+<meta name="robots" content="noindex,nofollow">
+<title>Daily Design · 3D 뷰어</title>
 <style>
-/* VOICE: 차분한 제품 스튜디오, 군더더기 없는 뷰어
-   IDEA: 촬영 스튜디오의 무광 회색 배경지 위에 놓인 시제품
-   PICTURE: 화면 대부분을 차지하는 회전 가능한 3D 모델
-   COLOUR and TYPE: 무광 회색 배경 + 먹색 글자, 강조 한 색(오렌지), Pretendard 계열 대체 Noto Sans KR
-   LAYOUT: 상단 얇은 정보줄, 가운데 뷰어, 하단 시점 버튼 줄 */
-:root{color-scheme:light dark;--bg:light-dark(#e9e8e5,#1d1d1f);--panel:light-dark(#ffffff,#2a2a2d);--ink:light-dark(#1b1b1c,#f1f0ee);--mute:light-dark(#66655f,#a9a8a3);--line:light-dark(#d4d2cc,#3a3a3e);--acc:#e2571e}
+:root{color-scheme:light dark;--bg:light-dark(#e9e8e5,#1d1d1f);--ink:light-dark(#1b1b1c,#f1f0ee);--mute:light-dark(#66655f,#a9a8a3)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,-apple-system,"Segoe UI","Malgun Gothic",sans-serif;display:flex;flex-direction:column;overflow:hidden}
-header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;padding:14px max(3vw,16px) 10px}
-h1{font-size:22px;line-height:1.1;margin:0;font-weight:800;letter-spacing:-.01em}
-.meta{color:var(--mute);font-size:14px;white-space:nowrap}
-.meta b{color:var(--ink);font-weight:600}
-main{position:relative;flex:1;min-height:300px}
-model-viewer{position:absolute;inset:0;width:100%;height:100%;background:radial-gradient(120% 90% at 50% 35%,light-dark(#f7f6f3,#2c2c30),var(--bg));--poster-color:transparent;--progress-bar-color:var(--acc)}
-#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px;pointer-events:none}
-.hint{position:absolute;left:max(3vw,16px);bottom:12px;font-size:13px;color:var(--mute);background:color-mix(in srgb,var(--panel) 80%,transparent);padding:6px 10px;border-radius:8px}
-nav{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(3vw,16px) 14px;border-top:1px solid var(--line);background:var(--panel)}
-button{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
-button:hover{border-color:var(--mute)}
-button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
-.sp{flex:1}
-#kakao{display:none;align-items:center;gap:10px;flex-wrap:wrap;padding:10px max(3vw,16px);background:#fff4d6;color:#3a2a00;font-size:14px}
-#kakao.on{display:flex}
-#kakao a{background:#1b1b1c;color:#fff;text-decoration:none;padding:10px 14px;border-radius:10px;font-weight:700;white-space:nowrap}
-
-#arbtn{position:absolute;right:max(3vw,16px);bottom:12px;background:var(--acc);color:#fff;border:0;font-weight:700;padding:0 20px}
-@media(max-width:600px){h1{font-size:19px}button{padding:0 12px;font-size:14px}.hint{display:none}}
-</style></head><body>
-<div id="kakao"><span>카카오톡 안에서는 AR이 동작하지 않을 수 있습니다.</span><a id="kakaoOpen" href="#">기본 브라우저로 열기</a></div>
-<header>
-  <h1>type A</h1>
-  <span class="meta">외형 크기 <b>161 × 235 × 164 mm</b> (가로 × 높이 × 깊이)</span>
-</header>
-<main>
-  <div id="load">3D 모델을 불러오는 중…</div>
-  <model-viewer id="mv" src="type_A.glb" ios-src="type_A.usdz" ar ar-modes="scene-viewer webxr quick-look" ar-scale="fixed" alt="type A 3D 모델" camera-controls touch-action="none" auto-rotate auto-rotate-delay="1500" rotation-per-second="20deg"
-    shadow-intensity="0.9" shadow-softness="0.8" exposure="0.85" tone-mapping="aces" environment-image="legacy"
-    camera-orbit="-35deg 72deg auto" interaction-prompt="none" interpolation-decay="120"><button slot="ar-button" id="arbtn">AR로 보기</button></model-viewer>
-  <div class="hint">드래그: 회전 · 휠/핀치: 확대 · 우클릭 드래그/두 손가락: 이동 · 더블클릭: 그 지점으로 초점</div>
-</main>
-<nav aria-label="시점">
-  <button data-o="-35deg 72deg auto">기본</button>
-  <button data-o="0deg 90deg auto">정면</button>
-  <button data-o="90deg 90deg auto">우측면</button>
-  <button data-o="180deg 90deg auto">후면</button>
-  <button data-o="-90deg 90deg auto">좌측면</button>
-  <button data-o="0deg 0.01deg auto">윗면</button>
-  <span class="sp"></span>
-  <button id="rot" aria-pressed="true">자동 회전</button>
-</nav>
-<script src="model-viewer.min.js"></script>
-<script>
-{
-  const mv = document.getElementById('mv');
-  mv.addEventListener('load', () => { document.getElementById('load').remove(); });
-  mv.addEventListener('error', () => { document.getElementById('load').textContent = '모델을 표시하지 못했습니다. 최신 크롬 또는 엣지에서 열어 주세요.'; });
-  for (const b of document.querySelectorAll('nav [data-o]')) {
-    b.addEventListener('click', () => { mv.cameraOrbit = b.dataset.o; mv.cameraTarget = 'auto auto auto'; mv.fieldOfView = 'auto'; });
-  }
-  const rot = document.getElementById('rot');
-  rot.addEventListener('click', () => {
-    const on = !mv.autoRotate; mv.autoRotate = on; rot.setAttribute('aria-pressed', String(on));
-  });
-  mv.addEventListener('dblclick', (e) => {
-    const hit = mv.positionAndNormalFromPoint(e.clientX, e.clientY);
-    if (hit) mv.cameraTarget = hit.position.toString();
-  });
-}
-</script>
-<script>
-{
-  const ua = navigator.userAgent || '';
-  if (/KAKAOTALK/i.test(ua)) {
-    const ext = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
-    document.getElementById('kakao').classList.add('on');
-    document.getElementById('kakaoOpen').href = ext;
-    location.href = ext;
-  }
-}
-</script>
-</body></html>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Malgun Gothic",sans-serif;padding:24px;box-sizing:border-box}
+main{max-width:420px}h1{font-size:34px;line-height:1.05;margin:6px 0 12px}p{margin:0;color:var(--mute)}b{font-weight:800}
+</style></head><body><main>
+<b>Daily Design</b>
+<h1>3D 모델 뷰어</h1>
+<p>프로젝트별로 전달받은 링크와 비밀번호로 접속해 주세요.</p>
+</main></body></html>

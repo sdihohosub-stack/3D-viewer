@@ -1,0 +1,103 @@
+"""Assemble the encrypted per-project viewer site.
+
+usage: python3 build_site.py <drive_files.json> <out_dir> <state.json> <site_dir>
+- drive_files.json: [{id,title,ext,project,sub,modified}]  (files to publish)
+- out_dir/<id>/: model.glb, model.usdz, thumb.png, meta.json   (from convert.py)
+- state.json: secrets + slugs; created/updated in place. NEVER commit it.
+"""
+import sys, os, json, secrets, hashlib, base64, shutil, re
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+ITER = 300000
+TPL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'site_tpl')
+ALPH = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+
+
+def new_password():
+    s = ''.join(secrets.choice(ALPH) for _ in range(12))
+    return f'{s[:4]}-{s[4:8]}-{s[8:]}'
+
+
+def norm(pw):
+    return re.sub(r'[^A-Z0-9]', '', pw.upper())
+
+
+def key_for(p):
+    return hashlib.pbkdf2_hmac('sha256', norm(p['password']).encode(), base64.b64decode(p['salt']), ITER, 32)
+
+
+def enc(key, data):
+    iv = secrets.token_bytes(12)
+    return iv + AESGCM(key).encrypt(iv, data, None)
+
+
+def main(files_json, out_dir, state_json, site):
+    files = json.load(open(files_json))
+    state = json.load(open(state_json)) if os.path.exists(state_json) else {'projects': {}, 'models': {}}
+    os.makedirs(site, exist_ok=True)
+    # static shell
+    shutil.copy(os.path.join(TPL, 'index.html'), os.path.join(site, 'index.html'))
+    shutil.copytree(os.path.join(TPL, 'assets'), os.path.join(site, 'assets'), dirs_exist_ok=True)
+    mvjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'model-viewer.min.js')
+    shutil.copy(mvjs, os.path.join(site, 'assets', 'model-viewer.min.js'))
+    open(os.path.join(site, '.nojekyll'), 'w').close()
+    tpl = open(os.path.join(TPL, 'project.html'), encoding='utf-8').read()
+
+    by_project = {}
+    for f in files:
+        if not os.path.exists(os.path.join(out_dir, f['id'], 'model.glb')):
+            continue
+        by_project.setdefault(f['project'], []).append(f)
+
+    report = {}
+    for pname, fs in by_project.items():
+        p = state['projects'].get(pname)
+        if not p:
+            p = state['projects'][pname] = dict(slug=secrets.token_hex(6), password=new_password(),
+                                                 salt=base64.b64encode(secrets.token_bytes(16)).decode())
+        key = key_for(p)
+        pdir = os.path.join(site, 'p', p['slug'])
+        os.makedirs(os.path.join(pdir, 'm'), exist_ok=True)
+        cfg = json.dumps({'salt': p['salt'], 'iter': ITER})
+        open(os.path.join(pdir, 'index.html'), 'w', encoding='utf-8').write(tpl.replace('__CFG__', cfg))
+
+        titles = {}
+        for f in fs:
+            stem = f['title'].rsplit('.', 1)[0]
+            titles.setdefault((f['sub'], stem), []).append(f)
+        models = []
+        written = 0
+        for f in sorted(fs, key=lambda f: (f['sub'] != '', f['sub'], f['title'].lower())):
+            ms = state['models'].get(f['id'])
+            if not ms or ms.get('project') != pname:
+                ms = state['models'][f['id']] = dict(slug=secrets.token_hex(8), project=pname, modified=None)
+            src = os.path.join(out_dir, f['id'])
+            meta = json.load(open(os.path.join(src, 'meta.json')))
+            targets = {'glb': 'model.glb', 'usdz': 'model.usdz', 'png': 'thumb.png'}
+            stale = ms.get('modified') != f['modified'] or not all(
+                os.path.exists(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc")) for k in targets)
+            if stale:
+                for k, fn in targets.items():
+                    data = open(os.path.join(src, fn), 'rb').read()
+                    open(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc"), 'wb').write(enc(key, data))
+                ms['modified'] = f['modified']
+                written += 1
+            stem = f['title'].rsplit('.', 1)[0]
+            title = stem if len(titles[(f['sub'], stem)]) == 1 else f"{stem} ({f['ext'].upper()})"
+            models.append(dict(slug=ms['slug'], title=title, group=f['sub'] or '', size_mm=meta['size_mm'],
+                               updated=f['modified'][:10]))
+        catalog = {'project': pname, 'models': models}
+        open(os.path.join(pdir, 'catalog.enc'), 'wb').write(enc(key, json.dumps(catalog, ensure_ascii=False).encode()))
+        # drop encrypted files of models no longer listed in this project
+        keep = {m['slug'] for m in models}
+        for fn in os.listdir(os.path.join(pdir, 'm')):
+            if fn.split('.')[0] not in keep:
+                os.remove(os.path.join(pdir, 'm', fn))
+        report[pname] = dict(slug=p['slug'], password=p['password'], models=len(models), updated=written)
+
+    json.dump(state, open(state_json, 'w'), ensure_ascii=False, indent=1)
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:5])
