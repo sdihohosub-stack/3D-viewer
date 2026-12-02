@@ -1,0 +1,39 @@
+Daily Design 3D/AR 뷰어 도우미 (PC용)
+=====================================
+
+SolidCraft 애드인 "3D/AR 뷰어 게시"에서 보낸 요청을 받아, 모델을 암호화해 고객용 뷰어
+(https://sdihohosub-stack.github.io/3D-viewer/)에 바로 올리는 프로그램입니다.
+창 없이 뒤에서 실행되고, Windows에 로그인할 때 자동으로 시작됩니다.
+
+필요한 것
+- Node.js 18 이상 (C:\Program Files\nodejs 에 설치되어 있으면 됩니다)
+- 구글 드라이브 데스크톱 앱 (내 드라이브\DAILY 3D DESIGN 폴더가 PC에서 보여야 합니다)
+- GitHub 토큰 1개 (아래 1번)
+
+1. GitHub 토큰 만들기 (처음 한 번)
+   1) github.com 로그인 → 오른쪽 위 프로필 → Settings
+   2) 왼쪽 맨 아래 Developer settings → Personal access tokens → Fine-grained tokens
+   3) Generate new token
+      - Token name: daily-3d-helper
+      - Expiration: 원하는 기간 (만료되면 새로 만들어 setup.bat을 다시 실행)
+      - Repository access: Only select repositories → 3D-viewer
+      - Permissions → Repository permissions → Contents: Read and write
+   4) Generate token → 나온 값(github_pat_...)을 복사
+
+2. 설치
+   1) 이 폴더를 지우지 않을 곳에 둡니다. 예: C:\DailyDesign\daily-3d-helper
+   2) setup.bat 더블클릭
+      - DAILY 3D DESIGN 폴더 위치가 맞는지 확인(Enter)
+      - GitHub 토큰 붙여넣기(Enter)
+   3) "설정 완료"가 나오면 끝입니다. 도우미가 바로 시작되고, 다음부터는 로그인 때 자동으로 켜집니다.
+
+3. 확인과 문제 해결
+   - 기록: 이 폴더의 helper.log
+   - 끄기: stop-helper.bat / 다시 켜기: start-helper.vbs 더블클릭 (자동 시작 해제: 시작프로그램 폴더의 "Daily 3D Helper.vbs" 삭제)
+   - 토큰이나 폴더를 바꾸려면 setup.bat을 다시 실행
+   - 처리 결과는 DAILY 3D DESIGN\_3d_viewer\info.json 에 기록되고,
+     SolidCraft의 "뷰어 링크·비밀번호 보기"에서 볼 수 있습니다.
+
+주의
+- config.json에 GitHub 토큰이 들어 있습니다. 이 폴더를 다른 사람과 공유하지 마세요.
+- 비밀번호와 상태는 내 드라이브의 '3D뷰어_설정_비공개.json'에 있습니다. 공유하지 마세요.

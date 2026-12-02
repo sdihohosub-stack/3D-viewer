@@ -1,0 +1,387 @@
+#!/usr/bin/env node
+// Daily Design 3D/AR viewer helper (Windows PC).
+// Watches `DAILY 3D DESIGN/_3d_viewer/requests` in the Google Drive folder for requests written by
+// the SolidCraft plugin "3D/AR 뷰어 게시", then encrypts and publishes to GitHub Pages at once.
+// No npm packages: Node 18+ only.  Usage:  node helper.js          (watch, normal use)
+//                                          node helper.js --setup  (first-time setup)
+//                                          node helper.js --once   (process pending requests and exit)
+'use strict';
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const http = require('http');
+const { spawn } = require('child_process');
+const readline = require('readline');
+
+const HERE = __dirname;
+const CONFIG = path.join(HERE, 'config.json');
+const LOG = path.join(HERE, 'helper.log');
+const ITER = 300000;
+const ALPH = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const STATE_NAME = '3D뷰어_설정_비공개.json';
+const ROOT_NAME = 'DAILY 3D DESIGN';
+
+function log(...a) {
+  const line = `[${new Date().toLocaleString('ko-KR')}] ${a.join(' ')}`;
+  console.log(line);
+  try { fs.appendFileSync(LOG, line + os.EOL); } catch (_) {}
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const now = () => new Date().toISOString();
+
+// ---------- paths ----------
+function findDriveRoot() {
+  const names = ['내 드라이브', 'My Drive'];
+  for (let c = 67; c <= 90; c++) {
+    const L = String.fromCharCode(c) + ':\\';
+    for (const n of names) {
+      const p = path.join(L, n, ROOT_NAME);
+      try { if (fs.statSync(p).isDirectory()) return p; } catch (_) {}
+    }
+  }
+  return null;
+}
+function findChrome() {
+  const c = [
+    path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(process.env['LOCALAPPDATA'] || '', 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft\\Edge\\Application\\msedge.exe'),
+    path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
+  ];
+  return c.find((p) => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } }) || null;
+}
+function loadConfig() {
+  const cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  cfg.repo = cfg.repo || 'sdihohosub-stack/3D-viewer';
+  cfg.branch = cfg.branch || 'main';
+  cfg.siteBase = cfg.siteBase || 'https://sdihohosub-stack.github.io/3D-viewer/';
+  if (!cfg.driveRoot || cfg.driveRoot === 'auto') cfg.driveRoot = findDriveRoot();
+  if (!cfg.driveRoot) throw new Error(`구글 드라이브의 '${ROOT_NAME}' 폴더를 찾지 못했습니다. config.json의 driveRoot에 경로를 적어 주세요.`);
+  if (!cfg.stateFile || cfg.stateFile === 'auto') cfg.stateFile = path.join(path.dirname(cfg.driveRoot), STATE_NAME);
+  if (!cfg.chrome || cfg.chrome === 'auto') cfg.chrome = findChrome();
+  cfg.work = path.join(cfg.driveRoot, '_3d_viewer');
+  cfg.reqDir = path.join(cfg.work, 'requests');
+  cfg.doneDir = path.join(cfg.work, 'done');
+  return cfg;
+}
+
+// ---------- crypto (same as tools/build_site.py and assets/app.js) ----------
+const norm = (pw) => String(pw).toUpperCase().replace(/[^A-Z0-9]/g, '');
+function newPassword() {
+  let s = '';
+  for (let i = 0; i < 12; i++) s += ALPH[crypto.randomInt(ALPH.length)];
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
+const keyFor = (p) => crypto.pbkdf2Sync(norm(p.password), Buffer.from(p.salt, 'base64'), ITER, 32, 'sha256');
+function enc(key, data) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const out = Buffer.concat([c.update(data), c.final()]);
+  return Buffer.concat([iv, out, c.getAuthTag()]);
+}
+function dec(key, buf) {
+  const iv = buf.subarray(0, 12), tag = buf.subarray(buf.length - 16), body = buf.subarray(12, buf.length - 16);
+  const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(body), d.final()]);
+}
+
+// ---------- state (shared with the cloud daily job through Google Drive) ----------
+async function readState(cfg) {
+  try { return JSON.parse(await fsp.readFile(cfg.stateFile, 'utf8')); }
+  catch (e) {
+    if (e.code === 'ENOENT') return { projects: {}, models: {}, local: {} };
+    throw new Error('상태 파일을 읽지 못했습니다: ' + e.message);
+  }
+}
+async function writeState(cfg, st) {
+  const tmp = cfg.stateFile + '.tmp';
+  await fsp.writeFile(tmp, JSON.stringify(st, null, 1), 'utf8');
+  await fsp.rename(tmp, cfg.stateFile);
+}
+
+// ---------- GitHub (Git Data API, no git needed) ----------
+async function gh(cfg, method, url, body) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch((cfg.api || 'https://api.github.com') + url, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + cfg.token,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'daily-3d-helper',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status >= 500 && attempt < 3) { await sleep(2000 * (attempt + 1)); continue; }
+    const text = await r.text();
+    let data = null; try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+    if (!r.ok) { const e = new Error(`GitHub ${method} ${url} → ${r.status} ${data && data.message ? data.message : ''}`); e.status = r.status; throw e; }
+    return data;
+  }
+}
+async function head(cfg) {
+  const ref = await gh(cfg, 'GET', `/repos/${cfg.repo}/git/ref/heads/${cfg.branch}`);
+  const commit = await gh(cfg, 'GET', `/repos/${cfg.repo}/git/commits/${ref.object.sha}`);
+  return { sha: ref.object.sha, tree: commit.tree.sha };
+}
+async function treeList(cfg, treeSha) {
+  const t = await gh(cfg, 'GET', `/repos/${cfg.repo}/git/trees/${treeSha}?recursive=1`);
+  const m = new Map();
+  for (const e of t.tree) if (e.type === 'blob') m.set(e.path, e.sha);
+  return m;
+}
+async function blob(cfg, sha) {
+  const b = await gh(cfg, 'GET', `/repos/${cfg.repo}/git/blobs/${sha}`);
+  return Buffer.from(b.content, 'base64');
+}
+// files: [{path, data: Buffer} | {path, delete: true}] → one commit
+async function commit(cfg, base, files, message) {
+  const tree = [];
+  for (const f of files) {
+    if (f.delete) { tree.push({ path: f.path, mode: '100644', type: 'blob', sha: null }); continue; }
+    const b = await gh(cfg, 'POST', `/repos/${cfg.repo}/git/blobs`, { content: f.data.toString('base64'), encoding: 'base64' });
+    tree.push({ path: f.path, mode: '100644', type: 'blob', sha: b.sha });
+  }
+  const t = await gh(cfg, 'POST', `/repos/${cfg.repo}/git/trees`, { base_tree: base.tree, tree });
+  const c = await gh(cfg, 'POST', `/repos/${cfg.repo}/git/commits`, {
+    message: message + '\n\n(daily-3d-helper)', tree: t.sha, parents: [base.sha],
+  });
+  await gh(cfg, 'PATCH', `/repos/${cfg.repo}/git/refs/heads/${cfg.branch}`, { sha: c.sha, force: false });
+  return c.sha;
+}
+// Retry a whole publish step when someone else (the cloud job) pushed meanwhile.
+async function withFreshHead(cfg, fn) {
+  for (let i = 0; ; i++) {
+    const base = await head(cfg);
+    try { return await fn(base); }
+    catch (e) { if (e.status === 422 && i < 3) { log('저장소가 바뀌어 다시 시도합니다'); await sleep(1500); continue; } throw e; }
+  }
+}
+
+// ---------- thumbnails (headless Chrome/Edge with model-viewer, optional) ----------
+let mvCache = null;
+async function thumbnail(cfg, base, files, glb) {
+  if (!cfg.chrome) return null;
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'd3dthumb-'));
+  try {
+    if (!mvCache) mvCache = await blob(cfg, files.get('assets/model-viewer.min.js'));
+    const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#efeeeb}model-viewer{width:480px;height:480px;background:#efeeeb}</style></head><body>
+<model-viewer src="model.glb" camera-orbit="-35deg 70deg auto" shadow-intensity="0.8" exposure="0.85" tone-mapping="aces" environment-image="legacy" interaction-prompt="none"></model-viewer>
+<script src="mv.js"></script></body></html>`;
+    const served = { '/thumb.html': [page, 'text/html'], '/mv.js': [mvCache, 'text/javascript'], '/model.glb': [glb, 'model/gltf-binary'] };
+    const srv = http.createServer((q, s) => {
+      const f = served[q.url.split('?')[0]];
+      if (!f) { s.writeHead(404); return s.end(); }
+      s.writeHead(200, { 'Content-Type': f[1] }); s.end(f[0]);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const out = path.join(tmp, 'thumb.png');
+    await new Promise((resolve) => {
+      const p = spawn(cfg.chrome, [...(cfg.chromeArgs || []), '--headless=new', '--hide-scrollbars', '--enable-unsafe-swiftshader', `--user-data-dir=${path.join(tmp, 'profile')}`,
+        '--window-size=480,480', '--virtual-time-budget=15000', `--screenshot=${out}`, `http://127.0.0.1:${port}/thumb.html`],
+        { stdio: 'ignore', windowsHide: true });
+      const t = setTimeout(() => { try { p.kill(); } catch (_) {} resolve(); }, 90000);
+      p.on('exit', () => { clearTimeout(t); resolve(); });
+      p.on('error', () => { clearTimeout(t); resolve(); });
+    });
+    srv.close();
+    try { return await fsp.readFile(out); } catch (_) { return null; }
+  } catch (e) { log('썸네일 생략:', e.message); return null; }
+  finally { fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// ---------- catalog ----------
+function sortModels(models) {
+  return models.sort((a, b) => ((a.group || '') !== '') - ((b.group || '') !== '') ||
+    (a.group || '').localeCompare(b.group || '') || a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
+}
+async function readCatalog(cfg, files, p, key, name) {
+  const sha = files.get(`p/${p.slug}/catalog.enc`);
+  if (!sha) return { project: name, models: [] };
+  return JSON.parse(dec(key, await blob(cfg, sha)).toString('utf8'));
+}
+async function projectPage(cfg, files, p) {
+  const tpl = (await blob(cfg, files.get('tools/site_tpl/project.html'))).toString('utf8');
+  return Buffer.from(tpl.replace('__CFG__', JSON.stringify({ salt: p.salt, iter: ITER })), 'utf8');
+}
+
+// ---------- requests ----------
+async function waitStable(file, maxMs = 10 * 60 * 1000) {
+  const t0 = Date.now(); let last = -1;
+  while (Date.now() - t0 < maxMs) {
+    try { const s = (await fsp.stat(file)).size; if (s > 0 && s === last) return true; last = s; } catch (_) {}
+    await sleep(2000);
+  }
+  return false;
+}
+
+async function doPublish(cfg, req) {
+  const glbPath = path.join(cfg.driveRoot, req.glb), usdzPath = path.join(cfg.driveRoot, req.usdz);
+  if (!(await waitStable(glbPath)) || !(await waitStable(usdzPath))) throw new Error('내보낸 GLB/USDZ 파일을 찾지 못했습니다');
+  const glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
+  const st = await readState(cfg);
+  st.projects = st.projects || {}; st.local = st.local || {};
+  let created = false;
+  let p = st.projects[req.project];
+  if (!p) {
+    p = st.projects[req.project] = { slug: crypto.randomBytes(6).toString('hex'), password: newPassword(), salt: crypto.randomBytes(16).toString('base64') };
+    created = true;
+  }
+  const key = keyFor(p);
+  const lkey = `${req.project}/${req.folder || ''}/${req.name}`;
+  const ls = st.local[lkey] || (st.local[lkey] = { slug: crypto.randomBytes(8).toString('hex') });
+  let png;  // rendered once, reused if the commit has to be retried
+  await withFreshHead(cfg, async (base) => {
+    const files = await treeList(cfg, base.tree);
+    const out = [];
+    if (created || !files.has(`p/${p.slug}/index.html`)) out.push({ path: `p/${p.slug}/index.html`, data: await projectPage(cfg, files, p) });
+    out.push({ path: `p/${p.slug}/m/${ls.slug}.glb.enc`, data: enc(key, glb) });
+    out.push({ path: `p/${p.slug}/m/${ls.slug}.usdz.enc`, data: enc(key, usdz) });
+    if (png === undefined) png = await thumbnail(cfg, base, files, glb);
+    if (png) out.push({ path: `p/${p.slug}/m/${ls.slug}.png.enc`, data: enc(key, png) });
+    const cat = await readCatalog(cfg, files, p, key, req.project);
+    const entry = { slug: ls.slug, title: req.name, group: req.folder || '', size_mm: req.size_mm || null, updated: now().slice(0, 10) };
+    cat.project = req.project;
+    cat.models = sortModels(cat.models.filter((m) => m.slug !== ls.slug).concat([entry]));
+    out.push({ path: `p/${p.slug}/catalog.enc`, data: enc(key, Buffer.from(JSON.stringify(cat), 'utf8')) });
+    await commit(cfg, base, out, `3D 뷰어: ${req.project} / ${req.name} 게시`);
+  });
+  Object.assign(ls, { project: req.project, title: req.name, group: req.folder || '', size_mm: req.size_mm || null,
+    updated: now(), thumb: !!png });
+  await writeState(cfg, st);
+  return { project: req.project, model: req.name, new_project: created };
+}
+
+async function doPassword(cfg, req) {
+  const st = await readState(cfg);
+  const p = st.projects && st.projects[req.project];
+  if (!p) throw new Error(`'${req.project}' 프로젝트가 없습니다`);
+  const pw = req.password && norm(req.password).length >= 8 ? req.password.trim().toUpperCase() : newPassword();
+  const oldKey = keyFor(p), newKey = keyFor({ ...p, password: pw });
+  await withFreshHead(cfg, async (base) => {
+    const files = await treeList(cfg, base.tree);
+    const prefix = `p/${p.slug}/`;
+    const out = [];
+    for (const [fp, sha] of files) {
+      if (!fp.startsWith(prefix) || !fp.endsWith('.enc')) continue;
+      out.push({ path: fp, data: enc(newKey, dec(oldKey, await blob(cfg, sha))) });
+    }
+    if (!out.length) throw new Error('다시 암호화할 파일이 없습니다');
+    await commit(cfg, base, out, `3D 뷰어: ${req.project} 비밀번호 변경`);
+  });
+  p.password = pw;
+  await writeState(cfg, st);
+  return { project: req.project, password_changed: true };
+}
+
+async function writeInfo(cfg, last) {
+  const st = await readState(cfg);
+  const info = { projects: {}, helper_seen: now() };
+  for (const [name, p] of Object.entries(st.projects || {})) {
+    const cloud = Object.values(st.models || {}).filter((m) => m.project === name && m.meta).length;
+    const local = Object.values(st.local || {}).filter((m) => m.project === name).length;
+    info.projects[name] = { url: `${cfg.siteBase}p/${p.slug}/`, password: p.password, models: cloud + local };
+  }
+  let prev = {};
+  try { prev = JSON.parse(await fsp.readFile(path.join(cfg.work, 'info.json'), 'utf8')); } catch (_) {}
+  info.last = last || prev.last || null;
+  for (const [n, p] of Object.entries(info.projects)) if (prev.projects && prev.projects[n]) p.updated = prev.projects[n].updated;
+  if (last && last.project && info.projects[last.project] && last.ok) info.projects[last.project].updated = last.time;
+  await fsp.mkdir(cfg.work, { recursive: true });
+  await fsp.writeFile(path.join(cfg.work, 'info.json'), JSON.stringify(info, null, 1), 'utf8');
+}
+
+let busy = false;
+async function tick(cfg) {
+  if (busy) return; busy = true;
+  try {
+    let names = [];
+    try { names = (await fsp.readdir(cfg.reqDir)).filter((n) => n.endsWith('.json')).sort(); } catch (_) { return; }
+    for (const n of names) {
+      const fp = path.join(cfg.reqDir, n);
+      let req;
+      try { req = JSON.parse(await fsp.readFile(fp, 'utf8')); } catch (_) { continue; }
+      log('요청 처리:', n);
+      let last;
+      try {
+        const r = req.type === 'publish' ? await doPublish(cfg, req) : req.type === 'password' ? await doPassword(cfg, req) : (() => { throw new Error('알 수 없는 요청'); })();
+        last = { request: req.id, type: req.type, project: req.project, ok: true, time: now(), ...r };
+        log('완료:', JSON.stringify(r));
+      } catch (e) {
+        last = { request: req.id, type: req.type, project: req.project, ok: false, time: now(), error: e.message };
+        log('실패:', e.message);
+      }
+      await fsp.mkdir(cfg.doneDir, { recursive: true });
+      await fsp.writeFile(path.join(cfg.doneDir, n), JSON.stringify({ ...req, result: last }, null, 1), 'utf8');
+      await fsp.rm(fp, { force: true });
+      await writeInfo(cfg, last);
+    }
+  } catch (e) { log('오류:', e.message); }
+  finally { busy = false; }
+}
+
+async function setup() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = (q) => new Promise((r) => rl.question(q, r));
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch (_) {}
+  const found = findDriveRoot();
+  console.log(`\n구글 드라이브 '${ROOT_NAME}' 폴더: ${found || '(찾지 못함)'}`);
+  const root = (await ask(found ? '맞으면 Enter, 다르면 경로 입력: ' : `'${ROOT_NAME}' 폴더 경로 입력: `)).trim();
+  cfg.driveRoot = root || found;
+  const tok = (await ask(`GitHub 토큰 입력${cfg.token ? '(Enter: 기존 유지)' : ''}: `)).trim();
+  if (tok) cfg.token = tok;
+  cfg.repo = cfg.repo || 'sdihohosub-stack/3D-viewer';
+  rl.close();
+  fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 1), 'utf8');
+  const c = loadConfig();
+  console.log('상태 파일:', c.stateFile, fs.existsSync(c.stateFile) ? '(있음)' : '(없음 — 드라이브 동기화 확인 필요)');
+  console.log('썸네일용 브라우저:', c.chrome || '(없음 — 썸네일 없이 게시)');
+  const h = await head(c);
+  console.log('GitHub 연결 확인:', h.sha.slice(0, 7));
+  await fsp.mkdir(c.reqDir, { recursive: true });
+  await writeInfo(c);
+  // start at Windows logon: a tiny launcher in the user's Startup folder
+  const startup = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+  if (process.env.APPDATA && fs.existsSync(startup)) {
+    const vbs = path.join(HERE, 'start-helper.vbs');
+    const q = '"';
+    const launcher = `CreateObject(${q}WScript.Shell${q}).Run ${q}wscript.exe ${q}${q}${vbs}${q}${q}${q}, 0, False\r\n`;
+    fs.writeFileSync(path.join(startup, 'Daily 3D Helper.vbs'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(launcher, 'utf16le')]));
+    console.log('자동 시작 등록:', path.join(startup, 'Daily 3D Helper.vbs'));
+  }
+  console.log('\n설정 완료. info.json을 만들었습니다.');
+}
+
+(async () => {
+  if (Number(process.versions.node.split('.')[0]) < 18) { console.error('Node.js 18 이상이 필요합니다.'); process.exit(1); }
+  if (process.argv.includes('--stop')) {
+    try { await fetch('http://127.0.0.1:47391/stop'); console.log('도우미를 껐습니다.'); } catch (_) { console.log('실행 중인 도우미가 없습니다.'); }
+    return;
+  }
+  if (process.argv.includes('--setup')) { try { await setup(); } catch (e) { console.error('설정 실패:', e.message); process.exit(1); } return; }
+  // one helper at a time: a second copy exits quietly
+  await new Promise((resolve) => {
+    const lock = http.createServer((q, r) => {
+      r.end('ok');
+      if (q.url === '/stop') { log('도우미 종료'); setTimeout(() => process.exit(0), 100); }
+    });
+    lock.on('error', () => { console.log('이미 실행 중입니다.'); process.exit(0); });
+    lock.listen(47391, '127.0.0.1', resolve);
+  });
+  const cfg = loadConfig();
+  if (!cfg.token) throw new Error('config.json에 GitHub 토큰이 없습니다. setup.bat을 실행해 주세요.');
+  await fsp.mkdir(cfg.reqDir, { recursive: true });
+  log('도우미 시작:', cfg.driveRoot);
+  await writeInfo(cfg).catch((e) => log('info.json 쓰기 실패:', e.message));
+  if (process.argv.includes('--once')) { await tick(cfg); return; }
+  setInterval(() => tick(cfg), 5000);
+  setInterval(() => writeInfo(cfg).catch(() => {}), 6 * 60 * 60 * 1000);
+  tick(cfg);
+})().catch((e) => { log('시작 실패:', e.message); process.exit(1); });

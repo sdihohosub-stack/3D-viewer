@@ -99,6 +99,16 @@ def main(files_json, out_dir, state_json, site):
             title = stem if len(titles[(f['sub'], stem)]) == 1 else f"{stem} ({f['ext'].upper()})"
             models.append(dict(slug=ms['slug'], title=title, group=f['sub'] or '', size_mm=meta['size_mm'],
                                updated=f['modified'][:10]))
+        # models the PC helper published straight from SolidCraft (state['local'])
+        have = {m['slug'] for m in models}
+        for lk, lm in state.get('local', {}).items():
+            if lm.get('project') != pname or lm.get('slug') in have:
+                continue
+            if not os.path.exists(os.path.join(pdir, 'm', f"{lm['slug']}.glb.enc")):
+                continue
+            models.append(dict(slug=lm['slug'], title=lm.get('title', lk), group=lm.get('group', ''),
+                               size_mm=lm.get('size_mm'), updated=str(lm.get('updated', ''))[:10]))
+        models.sort(key=lambda m: (m['group'] != '', m['group'], m['title'].lower()))
         catalog = {'project': pname, 'models': models}
         open(os.path.join(pdir, 'catalog.enc'), 'wb').write(enc(key, json.dumps(catalog, ensure_ascii=False).encode()))
         # drop encrypted files of models no longer listed in this project

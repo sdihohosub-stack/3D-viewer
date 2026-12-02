@@ -38,8 +38,11 @@ def plan(search_path, state_path, work):
         while x.get('parentId') != ROOT_FOLDER and x.get('parentId') in byid:
             x = byid[x['parentId']]; p.append(x['title'])
         p = list(reversed(p))
-        if not p:
-            continue  # files directly in the root folder have no project
+        if not p or p[0].startswith('_'):
+            continue  # files directly in the root folder have no project; '_…' folders are internal
+        stem = f['title'].rsplit('.', 1)[0]
+        if f"{p[0]}/{'/'.join(p[1:])}/{stem}" in state.get('local', {}):
+            continue  # published straight from SolidCraft by the PC helper
         out.append(dict(id=f['id'], title=f['title'], ext=ext, size=int(f.get('fileSize', 0)),
                         project=p[0], sub='/'.join(p[1:]), modified=f['modifiedTime']))
     json.dump(out, open(os.path.join(work, 'drive_files.json'), 'w'), ensure_ascii=False, indent=1)

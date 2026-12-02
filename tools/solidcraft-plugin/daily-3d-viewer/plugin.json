@@ -1,0 +1,175 @@
+{
+ "id": "daily-3d-viewer",
+ "name": "3D/AR 뷰어 게시",
+ "version": "0.1.0",
+ "description": "열린 설계를 GLB·USDZ·STEP으로 구글 드라이브 DAILY 3D DESIGN 폴더에 저장하고, 비밀번호로 보호되는 고객용 3D/AR 뷰어에 게시를 요청합니다.",
+ "capabilities": [
+  "commands@0.2"
+ ],
+ "runtime": {
+  "module": "daily-3d-viewer.wasm",
+  "commands": [
+   "file.export",
+   "file.export_step",
+   "doc.info",
+   "inspect.measure"
+  ],
+  "entries": [
+   {
+    "name": "publish",
+    "effect": "edit",
+    "input_schema": {
+     "type": "object",
+     "x-solidcraft-field-order": "declared",
+     "required": [
+      "project"
+     ],
+     "properties": {
+      "project": {
+       "type": "string",
+       "title": "프로젝트(폴더 이름)",
+       "default": "",
+       "description": "DAILY 3D DESIGN 안의 프로젝트 폴더 이름. 없는 이름이면 새 프로젝트와 새 비밀번호가 만들어집니다."
+      },
+      "name": {
+       "type": "string",
+       "title": "모델 이름",
+       "default": "",
+       "description": "비우면 저장된 설계 파일 이름을 씁니다."
+      },
+      "folder": {
+       "type": "string",
+       "title": "하위 폴더(선택)",
+       "default": "",
+       "description": "뷰어 목록의 묶음 제목이 됩니다. 비우면 '본체'."
+      },
+      "quality": {
+       "type": "string",
+       "title": "메시 품질",
+       "default": "standard",
+       "oneOf": [
+        {
+         "const": "standard",
+         "title": "표준"
+        },
+        {
+         "const": "fine",
+         "title": "정밀"
+        },
+        {
+         "const": "finest",
+         "title": "최고 정밀(파일이 커짐)"
+        }
+       ]
+      },
+      "step": {
+       "type": "boolean",
+       "title": "STEP도 함께 저장",
+       "default": true
+      }
+     }
+    },
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "3D/AR 뷰어에 게시"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "3D/AR 뷰어에 게시"
+     }
+    ]
+   },
+   {
+    "name": "status",
+    "effect": "read",
+    "input_schema": {
+     "type": "object",
+     "properties": {
+      "project": {
+       "type": "string",
+       "title": "프로젝트(비우면 전체)",
+       "default": ""
+      }
+     }
+    },
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "뷰어 링크·비밀번호 보기"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "뷰어 링크·비밀번호 보기"
+     }
+    ]
+   },
+   {
+    "name": "password",
+    "effect": "edit",
+    "input_schema": {
+     "type": "object",
+     "x-solidcraft-field-order": "declared",
+     "required": [
+      "project"
+     ],
+     "properties": {
+      "project": {
+       "type": "string",
+       "title": "프로젝트(폴더 이름)",
+       "default": ""
+      },
+      "new_password": {
+       "type": "string",
+       "title": "새 비밀번호(비우면 자동 생성)",
+       "default": "",
+       "description": "영문·숫자 8자 이상. 바꾸면 이전 비밀번호로는 열리지 않습니다."
+      }
+     }
+    },
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "뷰어 비밀번호 변경"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "뷰어 비밀번호 변경"
+     }
+    ]
+   }
+  ],
+  "permissions": {
+   "command_groups": [
+    "file"
+   ],
+   "files": [
+    {
+     "name": "drive",
+     "read": true,
+     "write": true
+    }
+   ],
+   "clock": true
+  },
+  "limits": {
+   "fuel": 2000000000,
+   "memory_mib": 64,
+   "deadline_ms": 10000,
+   "host_calls": 64
+  },
+  "ribbon_groups": [
+   {
+    "label": "3D 뷰어",
+    "entries": [
+     "publish",
+     "status",
+     "password"
+    ]
+   }
+  ]
+ }
+}
