@@ -11,9 +11,10 @@ wit_bindgen::generate!({ path: "wit", world: "panel-plugin" });
 use craft::plugin::types::{FieldFailure, PluginError};
 use craft::plugin::types::{Datum, Value as UiValue};
 use craft::plugin::ui::{
-    ButtonSpec, Column, Declarations, DockZone, Layout, Node, PanelSpec, SelectionMode, TableSpec, UiEvent, Widget,
+    ButtonSpec, Column, Declarations, DockZone, Field, FieldKind, FormSpec, Layout, Node, PanelSpec, SelectionMode, TableSpec,
+    UiEvent, Widget,
 };
-use craft::plugin::{clock, commands, files, log, ui};
+use craft::plugin::{clock, commands, files, forms, log, ui};
 use exports::craft::plugin::entry::Guest;
 use serde_json::{Value, json};
 
@@ -32,11 +33,15 @@ impl Guest for Plugin {
             "password" => password(&p),
             "panel" => {
                 let _ = ui::show_panel(PANEL, true);
-                refresh_panel(None)
+                refresh_panel(None, None)
             }
-            "panel-refresh" => refresh_panel(None),
+            "rename" => rename(&p),
+            "panel-refresh" => refresh_panel(event_row(&p).as_deref(), None),
+            "panel-select" | "panel-edit" => refresh_panel(event_row(&p).as_deref(), None),
+            // copy-only fields: typing there changes nothing; [새로고침] restores them
+            "panel-keep" => Ok(json!({}).to_string()),
             "panel-password" => panel_password(&p),
-            "panel-edit" => panel_edit(&p),
+            "panel-rename" => panel_rename(&p),
             _ => Err(invalid("entry", format!("no entry `{entry}`"))),
         }
     }
@@ -210,7 +215,7 @@ fn publish(p: &Value) -> Result<String, PluginError> {
     // The status bar shows the last warning of an edit entry: use it to show the link.
     log::log(log::Level::Warn, &msg);
     let _ = ui::show_panel(PANEL, true);
-    let _ = refresh_panel(Some(format!("⏳ 게시 요청을 보냈습니다: {project} / {name} · 1~2분 뒤 [새로고침]")));
+    let _ = refresh_panel(Some(&project), Some(format!("⏳ 게시 요청을 보냈습니다: {project} / {name} · 1~2분 뒤 [새로고침]")));
     Ok(json!({"request": id, "project": project, "model": name, "message": msg}).to_string())
 }
 
@@ -264,8 +269,23 @@ fn password(p: &Value) -> Result<String, PluginError> {
         return Err(invalid("new_password", "영문과 숫자만 쓸 수 있습니다(하이픈은 무시됩니다)."));
     }
     let id = write_request("password", json!({"project": project, "password": new_pw}))?;
-    let msg = format!("{project} 비밀번호 변경 요청을 보냈습니다. 1~2분 뒤 '링크·비밀번호 보기'에서 새 비밀번호를 확인해 주세요");
-    log::log(log::Level::Warn, &msg);
+    let msg = format!("⏳ {project} 비밀번호 변경 요청을 보냈습니다 · 1~2분 뒤 패널의 [새로고침]으로 확인해 주세요");
+    let _ = refresh_panel(Some(&project), Some(msg.clone()));
+    Ok(json!({"request": id, "message": msg}).to_string())
+}
+
+fn rename(p: &Value) -> Result<String, PluginError> {
+    if is_preview() {
+        return Ok(json!({"message": "실행을 누르면 이름 변경을 요청합니다"}).to_string());
+    }
+    let from = clean("project", str_param(p, "project"))?;
+    let to = clean("new_name", str_param(p, "new_name"))?;
+    if from == to {
+        return Err(invalid("new_name", "지금 이름과 같습니다. 새 이름을 입력해 주세요."));
+    }
+    let id = write_request("rename", json!({"from": from, "to": to}))?;
+    let msg = format!("⏳ 프로젝트 이름 변경 요청: {from} → {to} · 1~2분 뒤 [새로고침]");
+    let _ = refresh_panel(Some(&to), Some(msg.clone()));
     Ok(json!({"request": id, "message": msg}).to_string())
 }
 
@@ -293,6 +313,13 @@ impl exports::craft::plugin::ui_provider::Guest for Plugin {
 fn declarations() -> Declarations {
     let col = |key: &str, label: &str| Column { key: key.into(), label: label.into(), unit: None };
     let btn = |label: &str, entry: &str| ButtonSpec { label: label.into(), icon: None, entry: entry.into() };
+    let field = |key: &str, label: &str, on_change: Option<&str>| Field {
+        key: key.into(),
+        label: label.into(),
+        kind: FieldKind::Text,
+        choices: vec![],
+        on_change: on_change.map(str::to_string),
+    };
     Declarations {
         ui_version: 1,
         panels: vec![PanelSpec {
@@ -302,9 +329,14 @@ fn declarations() -> Declarations {
             layout: Layout {
                 root: 0,
                 nodes: vec![
-                    Node { widget: Widget::Group(vec![1, 2, 3, 4]) },
-                    Node { widget: Widget::Toolbar(vec![btn("새로고침", "panel-refresh"), btn("선택 프로젝트 비밀번호 새로 만들기", "panel-password")]) },
-                    Node { widget: Widget::Text("상태와 링크·비밀번호는 [새로고침]으로 갱신됩니다. 프로젝트 이름 칸을 고치면 이름이 바뀝니다.".into()) },
+                    Node { widget: Widget::Group(vec![1, 2, 3, 4, 5]) },
+                    Node {
+                        widget: Widget::Toolbar(vec![
+                            btn("새로고침", "panel-refresh"),
+                            btn("비밀번호 변경…", "panel-password"),
+                            btn("이름 변경…", "panel-rename"),
+                        ]),
+                    },
                     Node {
                         widget: Widget::Table(TableSpec {
                             bind: "/projects".into(),
@@ -317,11 +349,23 @@ fn declarations() -> Declarations {
                                 col("models", "모델 수"),
                             ],
                             select: SelectionMode::Single,
-                            on_select: None,
+                            on_select: Some("panel-select".into()),
                             on_edit: Some("panel-edit".into()),
                         }),
                     },
-                    Node { widget: Widget::Text(format!("썸네일·링크 복사·상세 보기: 크롬에서 {DASHBOARD}")) },
+                    Node { widget: Widget::Text("▼ 선택한 프로젝트 — 칸을 클릭하고 Ctrl+A, Ctrl+C로 복사하세요".into()) },
+                    Node {
+                        widget: Widget::Form(FormSpec {
+                            bind: "/sel".into(),
+                            fields: vec![
+                                field("name", "프로젝트", None),
+                                field("url", "링크", Some("panel-keep")),
+                                field("password", "비밀번호", Some("panel-keep")),
+                                field("state", "상태", None),
+                            ],
+                        }),
+                    },
+                    Node { widget: Widget::Text(format!("썸네일·상세 보기: 크롬에서 {DASHBOARD}")) },
                 ],
             },
         }],
@@ -334,7 +378,7 @@ fn text(path: String, v: impl Into<String>) -> Datum {
 }
 
 /// Fill the panel's table from `_3d_viewer/info.json` (written by the PC helper).
-fn refresh_panel(note: Option<String>) -> Result<String, PluginError> {
+fn refresh_panel(selected: Option<&str>, note: Option<String>) -> Result<String, PluginError> {
     let info = read_info();
     let mut data = Vec::new();
     let jobs: Vec<Value> = info.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -389,6 +433,24 @@ fn refresh_panel(note: Option<String>) -> Result<String, PluginError> {
         names.push(pj.to_string());
         i += 1;
     }
+    // the "selected project" form: full link and password, easy to copy
+    let sel = selected.map(|r| r.trim_start_matches('~').to_string()).filter(|r| !r.is_empty());
+    let (sn, su, sp, ss) = match sel.as_deref() {
+        Some(name) => match info.get("projects").and_then(|o| o.get(name)) {
+            Some(pr) => (
+                name.to_string(),
+                pr.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                pr.get("password").and_then(Value::as_str).unwrap_or("").to_string(),
+                state_of(name),
+            ),
+            None => (name.to_string(), "만드는 중…".into(), "만드는 중…".into(), state_of(name)),
+        },
+        None => ("(표에서 프로젝트를 클릭하세요)".into(), String::new(), String::new(), String::new()),
+    };
+    data.push(text("/sel/name".into(), sn));
+    data.push(text("/sel/url".into(), su));
+    data.push(text("/sel/password".into(), sp));
+    data.push(text("/sel/state".into(), ss));
     let _ = ui::clear_data(PANEL);
     ui::set_data(PANEL, &data)?;
     if info.is_null() {
@@ -408,37 +470,27 @@ fn event_row(p: &Value) -> Option<String> {
     p.get("row").and_then(Value::as_str).map(str::to_string)
 }
 
-fn event_text(p: &Value) -> Option<String> {
-    match p.get("value") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Object(o)) => o.get("text").and_then(Value::as_str).map(str::to_string),
-        _ => None,
-    }
+
+fn selected_project(p: &Value) -> Option<String> {
+    event_row(p).filter(|r| !r.is_empty() && !r.starts_with('~'))
 }
 
+/// Toolbar "비밀번호 변경…": open the password dialog for the selected project.
 fn panel_password(p: &Value) -> Result<String, PluginError> {
-    let Some(project) = event_row(p).filter(|r| !r.starts_with('~')) else {
-        log::log(log::Level::Warn, "표에서 프로젝트를 먼저 선택해 주세요");
-        return Ok(json!({}).to_string());
+    let Some(project) = selected_project(p) else {
+        return refresh_panel(None, Some("표에서 프로젝트를 먼저 클릭한 뒤 [비밀번호 변경…]을 눌러 주세요".into()));
     };
-    let id = write_request("password", json!({"project": project, "password": ""}))?;
-    refresh_panel(Some(format!("⏳ {project} 비밀번호를 새로 만드는 중입니다 · 1~2분 뒤 [새로고침]")))?;
-    Ok(json!({"request": id}).to_string())
+    forms::open("password", &json!({"project": project, "new_password": ""}).to_string())?;
+    refresh_panel(Some(&project), None)
 }
 
-fn panel_edit(p: &Value) -> Result<String, PluginError> {
-    let path = p.get("path").and_then(Value::as_str).unwrap_or("");
-    let row = event_row(p).unwrap_or_default();
-    if !path.ends_with("/name") || row.is_empty() || row.starts_with('~') {
-        return refresh_panel(Some("프로젝트 이름 칸만 고칠 수 있습니다".into()));
-    }
-    let to = clean("name", &event_text(p).unwrap_or_default())?;
-    if to == row {
-        return refresh_panel(None);
-    }
-    let id = write_request("rename", json!({"from": row, "to": to}))?;
-    refresh_panel(Some(format!("⏳ 프로젝트 이름 변경 요청: {row} → {to} · 1~2분 뒤 [새로고침]")))?;
-    Ok(json!({"request": id}).to_string())
+/// Toolbar "이름 변경…": open the rename dialog for the selected project.
+fn panel_rename(p: &Value) -> Result<String, PluginError> {
+    let Some(project) = selected_project(p) else {
+        return refresh_panel(None, Some("표에서 프로젝트를 먼저 클릭한 뒤 [이름 변경…]을 눌러 주세요".into()));
+    };
+    forms::open("rename", &json!({"project": project, "new_name": project}).to_string())?;
+    refresh_panel(Some(&project), None)
 }
 
 export!(Plugin);

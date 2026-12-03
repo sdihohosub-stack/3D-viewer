@@ -1,11 +1,12 @@
 {
  "id": "daily-3d-viewer",
  "name": "3D/AR 뷰어 게시",
- "version": "0.2.0",
+ "version": "0.3.0",
  "description": "열린 설계를 GLB·USDZ·STEP으로 구글 드라이브 DAILY 3D DESIGN 폴더에 저장하고, 비밀번호로 보호되는 고객용 3D/AR 뷰어에 게시를 요청합니다.",
  "capabilities": [
   "commands@0.2",
-  "ui@0.1"
+  "ui@0.1",
+  "forms@0.1"
  ],
  "runtime": {
   "module": "daily-3d-viewer.wasm",
@@ -138,6 +139,37 @@
     ]
    },
    {
+    "name": "rename",
+    "effect": "edit",
+    "input_schema": {
+     "type": "object",
+     "x-solidcraft-field-order": "declared",
+     "required": [
+      "project",
+      "new_name"
+     ],
+     "properties": {
+      "project": {
+       "type": "string",
+       "title": "프로젝트(지금 이름)",
+       "default": ""
+      },
+      "new_name": {
+       "type": "string",
+       "title": "새 이름",
+       "default": "",
+       "description": "뷰어 목록 이름과 구글 드라이브 폴더 이름이 함께 바뀝니다. 링크와 비밀번호는 그대로입니다."
+      }
+     }
+    },
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "뷰어 프로젝트 이름 변경"
+     }
+    ]
+   },
+   {
     "name": "panel-refresh",
     "effect": "read",
     "input_schema": {
@@ -145,15 +177,36 @@
     }
    },
    {
-    "name": "panel-password",
-    "effect": "edit",
+    "name": "panel-select",
+    "effect": "read",
     "input_schema": {
      "type": "object"
     }
    },
    {
     "name": "panel-edit",
-    "effect": "edit",
+    "effect": "read",
+    "input_schema": {
+     "type": "object"
+    }
+   },
+   {
+    "name": "panel-keep",
+    "effect": "read",
+    "input_schema": {
+     "type": "object"
+    }
+   },
+   {
+    "name": "panel-password",
+    "effect": "read",
+    "input_schema": {
+     "type": "object"
+    }
+   },
+   {
+    "name": "panel-rename",
+    "effect": "read",
     "input_schema": {
      "type": "object"
     }
@@ -208,7 +261,8 @@
           1,
           2,
           3,
-          4
+          4,
+          5
          ]
         }
        },
@@ -221,16 +275,16 @@
            "entry": "panel-refresh"
           },
           {
-           "label": "선택 프로젝트 비밀번호 새로 만들기",
+           "label": "비밀번호 변경…",
            "icon": null,
            "entry": "panel-password"
+          },
+          {
+           "label": "이름 변경…",
+           "icon": null,
+           "entry": "panel-rename"
           }
          ]
-        }
-       },
-       {
-        "widget": {
-         "text": "상태와 링크·비밀번호는 [새로고침]으로 갱신됩니다. 프로젝트 이름 칸을 고치면 이름이 바뀝니다."
         }
        },
        {
@@ -266,14 +320,56 @@
            }
           ],
           "select": "single",
-          "on_select": null,
+          "on_select": "panel-select",
           "on_edit": "panel-edit"
          }
         }
        },
        {
         "widget": {
-         "text": "썸네일·링크 복사·상세 보기: 크롬에서 http://127.0.0.1:47391/"
+         "text": "▼ 선택한 프로젝트 — 칸을 클릭하고 Ctrl+A, Ctrl+C로 복사하세요"
+        }
+       },
+       {
+        "widget": {
+         "form": {
+          "bind": "/sel",
+          "fields": [
+           {
+            "key": "name",
+            "label": "프로젝트",
+            "kind": "text",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "url",
+            "label": "링크",
+            "kind": "text",
+            "choices": [],
+            "on_change": "panel-keep"
+           },
+           {
+            "key": "password",
+            "label": "비밀번호",
+            "kind": "text",
+            "choices": [],
+            "on_change": "panel-keep"
+           },
+           {
+            "key": "state",
+            "label": "상태",
+            "kind": "text",
+            "choices": [],
+            "on_change": null
+           }
+          ]
+         }
+        }
+       },
+       {
+        "widget": {
+         "text": "썸네일·상세 보기: 크롬에서 http://127.0.0.1:47391/"
         }
        }
       ]
