@@ -144,7 +144,8 @@
   ],
   "permissions": {
    "command_groups": [
-    "file"
+    "file",
+    "doc"
    ],
    "files": [
     {

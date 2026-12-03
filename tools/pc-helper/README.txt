@@ -6,7 +6,7 @@ SolidCraft 애드인 "3D/AR 뷰어 게시"에서 보낸 요청을 받아, 모델
 창 없이 뒤에서 실행되고, Windows에 로그인할 때 자동으로 시작됩니다.
 
 필요한 것
-- Node.js 18 이상 (C:\Program Files\nodejs 에 설치되어 있으면 됩니다)
+- Node.js: 이 폴더의 node\node.exe 를 사용합니다(별도 설치 불필요)
 - 구글 드라이브 데스크톱 앱 (내 드라이브\DAILY 3D DESIGN 폴더가 PC에서 보여야 합니다)
 - GitHub 토큰 1개 (아래 1번)
 

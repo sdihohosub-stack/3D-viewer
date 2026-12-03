@@ -1,4 +1,6 @@
 @echo off
 chcp 65001 >nul
-node "%~dp0helper.js" --stop
+set "NODE=%~dp0node\node.exe"
+if not exist "%NODE%" set "NODE=node"
+"%NODE%" "%~dp0helper.js" --stop
 pause
