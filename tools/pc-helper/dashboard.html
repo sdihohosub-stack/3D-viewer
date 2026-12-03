@@ -69,7 +69,21 @@ main{padding:8px clamp(16px,4vw,40px) 48px;max-width:980px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1b1c1f;border:1px solid var(--line);padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 .empty{color:var(--mute);padding:24px 0}
+/* phone admin card */
+#admin{margin:0 0 18px;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:14px 18px;display:none}
+#admin.on{display:block}
+#admin .head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:10px}
+#admin .head b{font-size:15px}
+#admin .head span{color:var(--mute);font-size:13px}
+#admin .grid{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:8px 14px;align-items:center}
+#admin .grid .l{font-size:13px;letter-spacing:.06em;color:#d6d6d2;text-align:right}
+#admin .grid .f{max-width:520px}
+#admin .btns{display:flex;gap:6px;flex-wrap:wrap}
+#admin .edit{grid-column:2/-1}
 @media(max-width:640px){
+  #admin .grid{grid-template-columns:minmax(0,1fr)}
+  #admin .grid .l{text-align:left}
+  #admin .edit{grid-column:1/-1}
   .row{grid-template-columns:minmax(0,1fr) 40px}
   .labels{display:none}
   .fields .f::before{content:attr(data-l);position:absolute;top:-16px;left:0;font-size:11px;color:var(--mute)}
@@ -85,6 +99,7 @@ main{padding:8px clamp(16px,4vw,40px) 48px;max-width:980px}
 </header>
 <main>
   <section id="status" aria-live="polite"></section>
+  <section id="admin" aria-label="휴대폰용 관리 페이지"></section>
   <div id="list"><p class="empty">프로젝트를 불러오는 중…</p></div>
 </main>
 <div class="toast" id="toast" role="status"></div>
@@ -230,6 +245,49 @@ main{padding:8px clamp(16px,4vw,40px) 48px;max-width:980px}
     if (e.target.closest('[data-open]') && p) post('/api/open', { project: p.name }).catch((err) => toast(err.message));
   });
 
+  let adminEditing = false;
+  function renderAdmin() {
+    const el = $('#admin'), a = data.admin;
+    if (!a) { el.classList.add('on'); el.innerHTML = '<div class="head"><b>📱 휴대폰용 관리 페이지</b><span>준비 중입니다. 1분 안에 만들어집니다.</span></div>'; return; }
+    if (adminEditing) return;
+    el.classList.add('on');
+    el.innerHTML = `<div class="head"><b>📱 휴대폰용 관리 페이지</b>
+        <span>아이폰·갤럭시 탭에서 이 주소를 열고 관리자 비밀번호를 넣으면 모든 프로젝트의 링크·비밀번호를 볼 수 있습니다.${a.synced ? '' : ' (최신 목록을 올리는 중…)'}</span></div>
+      <div class="grid">
+        <span class="l">ADMIN LINK</span><div class="f"><span class="v">${esc(a.url)}</span></div>
+        <div class="btns"><button class="ghost" type="button" data-a="copy-url">복사</button><button class="ghost" type="button" data-a="open">열기</button></div>
+        <span class="l">MASTER PW</span><div class="f"><span class="v">${esc(a.password)}</span></div>
+        <div class="btns"><button class="ghost" type="button" data-a="copy-pw">복사</button><button class="ghost" type="button" data-a="change">변경</button></div>
+      </div>`;
+  }
+  $('#admin').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-a]'); if (!b || !data.admin) return;
+    const a = data.admin, act = b.dataset.a;
+    if (act === 'copy-url') return copy(a.url, '관리 페이지 주소를');
+    if (act === 'copy-pw') return copy(a.password, '관리자 비밀번호를');
+    if (act === 'open') return window.open(a.url, '_blank', 'noopener');
+    if (act === 'change') {
+      adminEditing = true;
+      const grid = $('.grid', $('#admin'));
+      const ed = document.createElement('div'); ed.className = 'edit';
+      ed.innerHTML = `<input type="text" placeholder="새 관리자 비밀번호 (비우면 자동 생성, 영문·숫자 10자 이상)" aria-label="새 관리자 비밀번호">
+        <button class="go" type="button" data-a="save">변경</button><button class="ghost" type="button" data-a="cancel">취소</button>`;
+      grid.append(document.createElement('span'), ed);
+      $('input', ed).focus();
+      return;
+    }
+    if (act === 'cancel') { adminEditing = false; return renderAdmin(); }
+    if (act === 'save') {
+      const v = $('#admin .edit input').value.trim();
+      b.disabled = true;
+      try {
+        await post('/api/admin-password', { password: v });
+        toast('관리자 비밀번호를 바꿨습니다. 휴대폰에서는 새 비밀번호로 다시 들어가 주세요');
+        adminEditing = false; refresh(false);
+      } catch (err) { toast(err.message); b.disabled = false; }
+    }
+  });
+
   async function refresh(force) {
     clearTimeout(timer);
     try {
@@ -237,6 +295,7 @@ main{padding:8px clamp(16px,4vw,40px) 48px;max-width:980px}
       data = await r.json();
       $('#sub').textContent = `프로젝트 ${data.projects.length}개 · 이 PC 전용 화면`;
       renderStatus();
+      renderAdmin();
       if (!document.querySelector('.menu') && !(editing && document.activeElement && document.activeElement.closest('.edit'))) renderList();
     } catch (_) { $('#sub').textContent = '도우미에 연결하지 못했습니다. 도우미가 켜져 있는지 확인해 주세요.'; }
     const busy = data && data.jobs.some((j) => j.status === 'queued' || j.status === 'processing');

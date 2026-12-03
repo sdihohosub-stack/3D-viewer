@@ -337,6 +337,50 @@ async function writeInfo(cfg, last) {
   await fsp.writeFile(path.join(cfg.work, 'info.json'), JSON.stringify(info, null, 1), 'utf8');
 }
 
+// ---------- admin page for phones: <site>/admin/ (one master password) ----------
+// admin/admin.enc = salt(16) + iv(12) + AES-GCM(JSON {v, updated, projects:[{name, slug, password, key}]})
+function newAdminPassword() {
+  let s = '';
+  for (let i = 0; i < 16; i++) s += ALPH[crypto.randomInt(ALPH.length)];
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}-${s.slice(12)}`;
+}
+function adminDigest(st) {
+  const lines = Object.keys(st.projects || {}).sort().map((n) => {
+    const p = st.projects[n];
+    return `${n}\t${p.slug}\t${p.password}\t${p.salt}\n`;
+  }).join('');
+  return crypto.createHash('sha256').update(lines + st.admin.password + '\t' + st.admin.salt, 'utf8').digest('hex');
+}
+function adminFile(st) {
+  const projects = Object.keys(st.projects || {}).sort().map((name) => {
+    const p = st.projects[name];
+    return { name, slug: p.slug, password: p.password, key: keyFor(p).toString('base64') };
+  });
+  const salt = Buffer.from(st.admin.salt, 'base64');
+  const key = crypto.pbkdf2Sync(norm(st.admin.password), salt, ITER, 32, 'sha256');
+  return Buffer.concat([salt, enc(key, Buffer.from(JSON.stringify({ v: 1, updated: now(), projects }), 'utf8'))]);
+}
+// Publish admin/admin.enc when projects, passwords or the master password changed.
+async function syncAdmin(cfg, { newPassword: setPw } = {}) {
+  let st = await readState(cfg);
+  st.projects = st.projects || {};
+  if (!st.admin || setPw !== undefined) {
+    st.admin = { password: setPw || newAdminPassword(), salt: crypto.randomBytes(16).toString('base64') };
+  }
+  const digest = adminDigest(st);
+  if (st.admin.digest === digest) return false;
+  const data = adminFile(st);
+  await withFreshHead(cfg, async (base) => {
+    await commit(cfg, base, [{ path: 'admin/admin.enc', data }], '3D 뷰어: 관리자 목록 갱신');
+  });
+  const admin = { ...st.admin, digest };
+  st = await readState(cfg);  // re-read: keep anything written meanwhile
+  st.admin = admin;
+  await writeState(cfg, st);
+  log('관리자 페이지 갱신:', Object.keys(st.projects || {}).length, '개 프로젝트');
+  return true;
+}
+
 // ---------- project rename ----------
 function cleanName(n) {
   const t = String(n || '').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
@@ -443,7 +487,8 @@ async function dashboardState(cfg) {
     });
   }
   projects.sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')) || a.name.localeCompare(b.name));
-  return { projects, jobs: recentJobs(), site: cfg.siteBase, driveRoot: cfg.driveRoot, now: now() };
+  const admin = st.admin ? { url: `${cfg.siteBase}admin/`, password: st.admin.password, synced: st.admin.digest === adminDigest(st) } : null;
+  return { projects, jobs: recentJobs(), site: cfg.siteBase, driveRoot: cfg.driveRoot, now: now(), admin };
 }
 
 // ---------- jobs (what the dashboard and the SolidCraft panel show) ----------
@@ -464,6 +509,7 @@ function recentJobs(n = 20) {
 }
 
 let busy = false;
+let lastAdminCheck = 0;
 
 // ---------- local dashboard: http://127.0.0.1:47391/ (this PC only) ----------
 const PORT = 47391;
@@ -516,6 +562,15 @@ async function handle(ctx, q, r) {
     setTimeout(() => tick(cfg), 50);
     return send(r, 200, { queued: id });
   }
+  if (url.pathname === '/api/admin-password') {
+    const pw = String(b.password || '').trim();
+    if (pw && norm(pw).length < 10) return send(r, 400, { error: '영문·숫자 10자 이상으로 입력하거나 비워 두면 자동으로 만듭니다' });
+    if (busy) return send(r, 409, { error: '다른 작업을 처리 중입니다. 잠시 후 다시 시도해 주세요' });
+    busy = true;
+    try { await syncAdmin(cfg, { newPassword: pw ? pw.toUpperCase() : '' }); }
+    finally { busy = false; }
+    return send(r, 200, { ok: true });
+  }
   if (url.pathname === '/api/open') {
     if (!st.projects || !st.projects[b.project]) return send(r, 400, { error: '프로젝트가 없습니다' });
     const dir = path.join(cfg.driveRoot, b.project);
@@ -560,6 +615,10 @@ async function tick(cfg) {
       await fsp.writeFile(path.join(cfg.doneDir, n), JSON.stringify({ ...req, result: last }, null, 1), 'utf8');
       await fsp.rm(fp, { force: true });
       await writeInfo(cfg, last);
+    }
+    if (Date.now() - lastAdminCheck > 60 * 1000 || names.length) {
+      lastAdminCheck = Date.now();
+      await syncAdmin(cfg).catch((e) => log('관리자 페이지 갱신 실패:', e.message));
     }
   } catch (e) { log('오류:', e.message); }
   finally { busy = false; }

@@ -31,6 +31,36 @@ def enc(key, data):
     return iv + AESGCM(key).encrypt(iv, data, None)
 
 
+def admin_digest(state):
+    lines = ''.join(f"{n}\t{state['projects'][n]['slug']}\t{state['projects'][n]['password']}\t{state['projects'][n]['salt']}\n"
+                    for n in sorted(state.get('projects', {})))
+    a = state['admin']
+    return hashlib.sha256((lines + a['password'] + '\t' + a['salt']).encode()).hexdigest()
+
+
+def sync_admin(state, site):
+    """admin/admin.enc for the phone admin page (same format as the PC helper writes).
+    The PC helper creates state['admin'] (master password); without it there is nothing to do."""
+    a = state.get('admin')
+    if not a:
+        return 'no master password yet'
+    path = os.path.join(site, 'admin', 'admin.enc')
+    digest = admin_digest(state)
+    if a.get('digest') == digest and os.path.exists(path):
+        return 'unchanged'
+    projects = [dict(name=n, slug=p['slug'], password=p['password'], key=base64.b64encode(key_for(p)).decode())
+                for n, p in sorted(state.get('projects', {}).items())]
+    import datetime
+    payload = json.dumps({'v': 1, 'updated': datetime.datetime.utcnow().isoformat(timespec='seconds') + 'Z',
+                          'projects': projects}, ensure_ascii=False).encode()
+    salt = base64.b64decode(a['salt'])
+    key = hashlib.pbkdf2_hmac('sha256', norm(a['password']).encode(), salt, ITER, 32)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, 'wb').write(salt + enc(key, payload))
+    a['digest'] = digest
+    return f'updated ({len(projects)} projects)'
+
+
 def main(files_json, out_dir, state_json, site):
     files = json.load(open(files_json))
     state = json.load(open(state_json)) if os.path.exists(state_json) else {'projects': {}, 'models': {}}
@@ -38,6 +68,7 @@ def main(files_json, out_dir, state_json, site):
     # static shell
     shutil.copy(os.path.join(TPL, 'index.html'), os.path.join(site, 'index.html'))
     shutil.copytree(os.path.join(TPL, 'assets'), os.path.join(site, 'assets'), dirs_exist_ok=True)
+    shutil.copytree(os.path.join(TPL, 'admin'), os.path.join(site, 'admin'), dirs_exist_ok=True)
     mvjs = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'model-viewer.min.js')
     shutil.copy(mvjs, os.path.join(site, 'assets', 'model-viewer.min.js'))
     open(os.path.join(site, '.nojekyll'), 'w').close()
@@ -119,6 +150,7 @@ def main(files_json, out_dir, state_json, site):
         report[pname] = dict(slug=p['slug'], password=p['password'], models=len(models), updated=written)
 
     # projects whose folder no longer has any publishable file: leave pages as they are
+    report['_admin'] = sync_admin(state, site)
     json.dump(state, open(state_json, 'w'), ensure_ascii=False, indent=1)
     report['_skipped_not_converted'] = skipped
     print(json.dumps(report, ensure_ascii=False, indent=1))
