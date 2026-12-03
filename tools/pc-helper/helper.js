@@ -223,7 +223,8 @@ async function waitStable(file, maxMs = 10 * 60 * 1000) {
   return false;
 }
 
-async function doPublish(cfg, req) {
+async function doPublish(cfg, req, job) {
+  setStep(job, '내보낸 파일 확인 중');
   const staged = req.staged || { glb: req.glb, usdz: req.usdz };
   const glbPath = path.join(cfg.driveRoot, staged.glb), usdzPath = path.join(cfg.driveRoot, staged.usdz);
   if (!(await waitStable(glbPath)) || !(await waitStable(usdzPath))) throw new Error('내보낸 GLB/USDZ 파일을 찾지 못했습니다');
@@ -251,7 +252,8 @@ async function doPublish(cfg, req) {
     if (created || !files.has(`p/${p.slug}/index.html`)) out.push({ path: `p/${p.slug}/index.html`, data: await projectPage(cfg, files, p) });
     out.push({ path: `p/${p.slug}/m/${ls.slug}.glb.enc`, data: enc(key, glb) });
     out.push({ path: `p/${p.slug}/m/${ls.slug}.usdz.enc`, data: enc(key, usdz) });
-    if (png === undefined) png = await thumbnail(cfg, base, files, glb);
+    if (png === undefined) { setStep(job, '썸네일 만드는 중'); png = await thumbnail(cfg, base, files, glb); }
+    setStep(job, '암호화·업로드 중');
     if (png) out.push({ path: `p/${p.slug}/m/${ls.slug}.png.enc`, data: enc(key, png) });
     const cat = await readCatalog(cfg, files, p, key, req.project);
     const entry = { slug: ls.slug, title: req.name, group: req.folder || '', size_mm: req.size_mm || null, updated: now().slice(0, 10) };
@@ -259,7 +261,10 @@ async function doPublish(cfg, req) {
     cat.models = sortModels(cat.models.filter((m) => m.slug !== ls.slug).concat([entry]));
     out.push({ path: `p/${p.slug}/catalog.enc`, data: enc(key, Buffer.from(JSON.stringify(cat), 'utf8')) });
     await commit(cfg, base, out, `3D 뷰어: ${req.project} / ${req.name} 게시`);
+    catalogs.set(p.slug, { project: req.project, models: cat.models, at: Date.now() });
   });
+  if (png) await saveThumb(ls.slug, png);
+  setStep(job, '드라이브 폴더 정리 중');
   // move the exported files from _3d_viewer/ into DAILY 3D DESIGN/<project>/<folder>/
   const placed = [];
   if (req.staged) {
@@ -285,10 +290,12 @@ async function doPublish(cfg, req) {
   Object.assign(ls, { project: req.project, title: req.name, group: req.folder || '', size_mm: req.size_mm || null,
     updated: now(), thumb: !!png, files: placed.length ? placed : (ls.files || []) });
   await writeState(cfg, st);
-  return { project: req.project, model: req.name, new_project: created, saved: placed.map((f) => path.relative(cfg.driveRoot, f)) };
+  return { project: req.project, model: req.name, new_project: created, url: `${cfg.siteBase}p/${p.slug}/`,
+    password: p.password, model_slug: ls.slug, project_slug: p.slug, saved: placed.map((f) => path.relative(cfg.driveRoot, f)) };
 }
 
-async function doPassword(cfg, req) {
+async function doPassword(cfg, req, job) {
+  setStep(job, '다시 암호화하는 중');
   const st = await readState(cfg);
   const p = st.projects && st.projects[req.project];
   if (!p) throw new Error(`'${req.project}' 프로젝트가 없습니다`);
@@ -307,7 +314,7 @@ async function doPassword(cfg, req) {
   });
   p.password = pw;
   await writeState(cfg, st);
-  return { project: req.project, password_changed: true };
+  return { project: req.project, password_changed: true, password: pw, url: `${cfg.siteBase}p/${p.slug}/` };
 }
 
 async function writeInfo(cfg, last) {
@@ -321,30 +328,231 @@ async function writeInfo(cfg, last) {
   let prev = {};
   try { prev = JSON.parse(await fsp.readFile(path.join(cfg.work, 'info.json'), 'utf8')); } catch (_) {}
   info.last = last || prev.last || null;
+  info.jobs = recentJobs(10).map((j) => ({ id: j.id, type: j.type, project: j.project, name: j.name, status: j.status, step: j.step,
+    queued: j.queued, finished: j.finished || null, error: j.error || null }));
+  info.dashboard = 'http://127.0.0.1:47391/';
   for (const [n, p] of Object.entries(info.projects)) if (prev.projects && prev.projects[n]) p.updated = prev.projects[n].updated;
   if (last && last.project && info.projects[last.project] && last.ok) info.projects[last.project].updated = last.time;
   await fsp.mkdir(cfg.work, { recursive: true });
   await fsp.writeFile(path.join(cfg.work, 'info.json'), JSON.stringify(info, null, 1), 'utf8');
 }
 
+// ---------- project rename ----------
+function cleanName(n) {
+  const t = String(n || '').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!t || t.startsWith('_') || t.length > 80) throw new Error('쓸 수 없는 프로젝트 이름입니다');
+  return t;
+}
+async function doRename(cfg, req, job) {
+  const from = req.from, to = cleanName(req.to);
+  const st = await readState(cfg);
+  const p = st.projects && st.projects[from];
+  if (!p) throw new Error(`'${from}' 프로젝트가 없습니다`);
+  if (from === to) return { project: to, renamed: false };
+  if (st.projects[to]) throw new Error(`'${to}' 프로젝트가 이미 있습니다`);
+  const key = keyFor(p);
+  setStep(job, '뷰어 이름 바꾸는 중');
+  await withFreshHead(cfg, async (base) => {
+    const files = await treeList(cfg, base.tree);
+    const cat = await readCatalog(cfg, files, p, key, from);
+    cat.project = to;
+    await commit(cfg, base, [{ path: `p/${p.slug}/catalog.enc`, data: enc(key, Buffer.from(JSON.stringify(cat), 'utf8')) }],
+      `3D 뷰어: 프로젝트 이름 ${from} → ${to}`);
+    catalogs.set(p.slug, { project: to, models: cat.models, at: Date.now() });
+  });
+  setStep(job, '드라이브 폴더 이름 바꾸는 중');
+  const src = path.join(cfg.driveRoot, from), dst = path.join(cfg.driveRoot, to);
+  let folder = 'none';
+  if (fs.existsSync(src) && !fs.existsSync(dst)) { await fsp.rename(src, dst); folder = 'renamed'; }
+  else if (fs.existsSync(dst)) folder = 'exists';
+  st.projects[to] = p; delete st.projects[from];
+  for (const m of Object.values(st.models || {})) if (m.project === from) m.project = to;
+  const local = {};
+  for (const [k, m] of Object.entries(st.local || {})) {
+    if (m.project === from) {
+      m.project = to;
+      if (Array.isArray(m.files)) m.files = m.files.map((f) => f.startsWith(src + path.sep) ? dst + f.slice(src.length) : f);
+      local[to + k.slice(from.length)] = m;
+    } else local[k] = m;
+  }
+  st.local = local;
+  await writeState(cfg, st);
+  return { project: to, from, renamed: true, folder };
+}
+
+// ---------- catalogs and thumbnails for the dashboard ----------
+const catalogs = new Map();  // project slug -> {project, models, at}
+const THUMBS = path.join(HERE, 'cache');
+async function saveThumb(mslug, png) {
+  await fsp.mkdir(THUMBS, { recursive: true });
+  await fsp.writeFile(path.join(THUMBS, mslug + '.png'), png);
+}
+let treeCache = null;
+async function cachedTree(cfg, maxAge = 5 * 60 * 1000) {
+  if (!treeCache || Date.now() - treeCache.at > maxAge) {
+    const base = await head(cfg);
+    treeCache = { files: await treeList(cfg, base.tree), at: Date.now() };
+  }
+  return treeCache.files;
+}
+let refreshing = false;
+async function refreshCatalogs(cfg, force = false) {
+  if (refreshing) return; refreshing = true;
+  try {
+    const st = await readState(cfg);
+    for (const [name, p] of Object.entries(st.projects || {})) {
+      const c = catalogs.get(p.slug);
+      if (!force && c && Date.now() - c.at < 10 * 60 * 1000) continue;
+      try {
+        const files = await cachedTree(cfg, force ? 0 : undefined);
+        const cat = await readCatalog(cfg, files, p, keyFor(p), name);
+        catalogs.set(p.slug, { project: name, models: cat.models, at: Date.now() });
+      } catch (e) { log('목록 읽기 실패:', name, e.message); }
+    }
+  } finally { refreshing = false; }
+}
+async function thumbFor(cfg, pslug, mslug) {
+  if (!/^[0-9a-f]+$/.test(pslug) || !/^[0-9a-f]+$/.test(mslug)) return null;
+  const f = path.join(THUMBS, mslug + '.png');
+  try { return await fsp.readFile(f); } catch (_) {}
+  const st = await readState(cfg);
+  const p = Object.values(st.projects || {}).find((x) => x.slug === pslug);
+  if (!p) return null;
+  const files = await cachedTree(cfg);
+  const sha = files.get(`p/${pslug}/m/${mslug}.png.enc`);
+  if (!sha) return null;
+  const png = dec(keyFor(p), await blob(cfg, sha));
+  await saveThumb(mslug, png);
+  return png;
+}
+async function dashboardState(cfg) {
+  const st = await readState(cfg);
+  if (Object.values(st.projects || {}).some((p) => !catalogs.has(p.slug))) refreshCatalogs(cfg).catch(() => {});
+  const projects = [];
+  for (const [name, p] of Object.entries(st.projects || {})) {
+    const c = catalogs.get(p.slug);
+    const models = c ? c.models : [];
+    const latest = models.slice().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))[0];
+    const dir = path.join(cfg.driveRoot, name);
+    projects.push({
+      name, slug: p.slug, url: `${cfg.siteBase}p/${p.slug}/`, password: p.password,
+      models: models.map((m) => ({ slug: m.slug, title: m.title, group: m.group || '', updated: m.updated, size_mm: m.size_mm })),
+      modelCount: c ? models.length : null, updated: latest ? latest.updated : null,
+      thumb: latest ? `/api/thumb/${p.slug}/${latest.slug}` : null,
+      dir, dirExists: fs.existsSync(dir), loaded: !!c,
+    });
+  }
+  projects.sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')) || a.name.localeCompare(b.name));
+  return { projects, jobs: recentJobs(), site: cfg.siteBase, driveRoot: cfg.driveRoot, now: now() };
+}
+
+// ---------- jobs (what the dashboard and the SolidCraft panel show) ----------
+const jobs = new Map();  // request id -> job
+function jobFor(name, req) {
+  const id = String(req.id || name);
+  let j = jobs.get(id);
+  if (!j) {
+    j = { id, type: req.type, project: req.project || req.from, name: req.name || null, folder: req.folder || '',
+      from: req.from || null, to: req.to || null, status: 'queued', step: '대기 중', queued: now() };
+    jobs.set(id, j);
+  }
+  return j;
+}
+const setStep = (job, step) => { if (job) { job.step = step; job.stepAt = now(); } };
+function recentJobs(n = 20) {
+  return [...jobs.values()].sort((a, b) => String(b.queued).localeCompare(String(a.queued))).slice(0, n);
+}
+
 let busy = false;
+
+// ---------- local dashboard: http://127.0.0.1:47391/ (this PC only) ----------
+const PORT = 47391;
+const PAGE_TOKEN = crypto.randomBytes(16).toString('hex');
+function send(r, code, body, type = 'application/json; charset=utf-8') {
+  r.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  r.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+function readBody(q) {
+  return new Promise((resolve, reject) => {
+    let b = ''; q.on('data', (d) => { b += d; if (b.length > 1e5) q.destroy(); });
+    q.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch (e) { reject(e); } });
+    q.on('error', reject);
+  });
+}
+async function handle(ctx, q, r) {
+  const host = String(q.headers.host || '');
+  if (host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) return send(r, 403, { error: 'host' });
+  const url = new URL(q.url, `http://${host}`);
+  if (url.pathname === '/stop' && q.headers['x-stop'] === '1') { send(r, 200, 'ok', 'text/plain'); log('도우미 종료'); return setTimeout(() => process.exit(0), 100); }
+  const cfg = ctx.cfg;
+  if (!cfg) return send(r, 503, { error: 'starting' });
+  if (q.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    const html = (await fsp.readFile(path.join(HERE, 'dashboard.html'), 'utf8')).replace('__TOKEN__', PAGE_TOKEN);
+    return send(r, 200, html, 'text/html; charset=utf-8');
+  }
+  if (q.method === 'GET' && url.pathname === '/api/state') {
+    if (url.searchParams.get('refresh')) refreshCatalogs(cfg, true).catch(() => {});
+    return send(r, 200, await dashboardState(cfg));
+  }
+  let m;
+  if (q.method === 'GET' && (m = url.pathname.match(/^\/api\/thumb\/([0-9a-f]+)\/([0-9a-f]+)$/))) {
+    const png = await thumbFor(cfg, m[1], m[2]).catch(() => null);
+    return png ? send(r, 200, png, 'image/png') : send(r, 404, { error: 'no thumbnail' });
+  }
+  if (q.method !== 'POST') return send(r, 404, { error: 'not found' });
+  if (q.headers['x-token'] !== PAGE_TOKEN) return send(r, 403, { error: 'token' });
+  const b = await readBody(q);
+  const st = await readState(cfg);
+  if (url.pathname === '/api/rename' || url.pathname === '/api/password') {
+    const project = url.pathname === '/api/rename' ? b.from : b.project;
+    if (!st.projects || !st.projects[project]) return send(r, 400, { error: '프로젝트가 없습니다' });
+    const id = 'w' + Date.now();
+    const req = url.pathname === '/api/rename'
+      ? { type: 'rename', id, from: b.from, to: cleanName(b.to) }
+      : { type: 'password', id, project, password: b.password || '' };
+    if (req.type === 'password' && req.password && norm(req.password).length < 8) return send(r, 400, { error: '영문·숫자 8자 이상' });
+    await fsp.writeFile(path.join(cfg.reqDir, `${id}-${req.type}.json`), JSON.stringify(req, null, 1), 'utf8');
+    jobFor(`${id}-${req.type}.json`, req);
+    setTimeout(() => tick(cfg), 50);
+    return send(r, 200, { queued: id });
+  }
+  if (url.pathname === '/api/open') {
+    if (!st.projects || !st.projects[b.project]) return send(r, 400, { error: '프로젝트가 없습니다' });
+    const dir = path.join(cfg.driveRoot, b.project);
+    if (!fs.existsSync(dir)) return send(r, 404, { error: '드라이브에 폴더가 없습니다' });
+    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
+    return send(r, 200, { opened: dir });
+  }
+  return send(r, 404, { error: 'not found' });
+}
 async function tick(cfg) {
   if (busy) return; busy = true;
   try {
     let names = [];
     try { names = (await fsp.readdir(cfg.reqDir)).filter((n) => n.endsWith('.json')).sort(); } catch (_) { return; }
     for (const n of names) {
+      try { jobFor(n, JSON.parse(await fsp.readFile(path.join(cfg.reqDir, n), 'utf8'))); } catch (_) {}
+    }
+    for (const n of names) {
       const fp = path.join(cfg.reqDir, n);
       let req;
       try { req = JSON.parse(await fsp.readFile(fp, 'utf8')); } catch (_) { continue; }
       log('요청 처리:', n);
+      const job = jobFor(n, req);
+      job.status = 'processing'; job.started = now(); setStep(job, '시작');
+      await writeInfo(cfg).catch(() => {});
       let last;
       try {
-        const r = req.type === 'publish' ? await doPublish(cfg, req) : req.type === 'password' ? await doPassword(cfg, req) : (() => { throw new Error('알 수 없는 요청'); })();
-        last = { request: req.id, type: req.type, project: req.project, ok: true, time: now(), ...r };
+        const r = req.type === 'publish' ? await doPublish(cfg, req, job)
+          : req.type === 'password' ? await doPassword(cfg, req, job)
+          : req.type === 'rename' ? await doRename(cfg, req, job)
+          : (() => { throw new Error('알 수 없는 요청'); })();
+        last = { request: req.id, type: req.type, project: r.project || req.project, ok: true, time: now(), ...r };
+        Object.assign(job, { status: 'done', step: '완료', finished: now(), result: r, project: r.project || job.project });
         log('완료:', JSON.stringify(r));
       } catch (e) {
         last = { request: req.id, type: req.type, project: req.project, ok: false, time: now(), error: e.message };
+        Object.assign(job, { status: 'failed', step: '실패', finished: now(), error: e.message });
         log('실패:', e.message);
         if (req.staged) for (const f of Object.values(req.staged)) if (f) await fsp.rm(path.join(cfg.driveRoot, f), { force: true }).catch(() => {});
       }
@@ -398,26 +606,29 @@ async function setup() {
 (async () => {
   if (Number(process.versions.node.split('.')[0]) < 18) { console.error('Node.js 18 이상이 필요합니다.'); process.exit(1); }
   if (process.argv.includes('--stop')) {
-    try { await fetch('http://127.0.0.1:47391/stop'); console.log('도우미를 껐습니다.'); } catch (_) { console.log('실행 중인 도우미가 없습니다.'); }
+    try { await fetch('http://127.0.0.1:47391/stop', { headers: { 'x-stop': '1' } }); console.log('도우미를 껐습니다.'); } catch (_) { console.log('실행 중인 도우미가 없습니다.'); }
     return;
   }
   if (process.argv.includes('--setup')) { try { await setup(); } catch (e) { console.error('설정 실패:', e.message); process.exit(1); } return; }
-  // one helper at a time: a second copy exits quietly
+  // one helper at a time: the dashboard's port doubles as the lock, a second copy exits quietly
+  const ctx = { cfg: null };
+  const server = http.createServer((q, r) => handle(ctx, q, r).catch((e) => {
+    try { r.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' }); r.end(JSON.stringify({ error: e.message })); } catch (_) {}
+  }));
   await new Promise((resolve) => {
-    const lock = http.createServer((q, r) => {
-      r.end('ok');
-      if (q.url === '/stop') { log('도우미 종료'); setTimeout(() => process.exit(0), 100); }
-    });
-    lock.on('error', () => { console.log('이미 실행 중입니다.'); process.exit(0); });
-    lock.listen(47391, '127.0.0.1', resolve);
+    server.on('error', () => { console.log('이미 실행 중입니다.'); process.exit(0); });
+    server.listen(PORT, '127.0.0.1', resolve);
   });
   const cfg = loadConfig();
+  ctx.cfg = cfg;
   if (!cfg.token) throw new Error('config.json에 GitHub 토큰이 없습니다. setup.bat을 실행해 주세요.');
   await fsp.mkdir(cfg.reqDir, { recursive: true });
-  log('도우미 시작:', cfg.driveRoot);
+  log('도우미 시작:', cfg.driveRoot, '· 대시보드 http://127.0.0.1:' + PORT + '/');
   await writeInfo(cfg).catch((e) => log('info.json 쓰기 실패:', e.message));
   if (process.argv.includes('--once')) { await tick(cfg); process.exit(0); }
   setInterval(() => tick(cfg), 5000);
   setInterval(() => writeInfo(cfg).catch(() => {}), 6 * 60 * 60 * 1000);
+  setInterval(() => refreshCatalogs(cfg).catch(() => {}), 10 * 60 * 1000);
+  refreshCatalogs(cfg).catch(() => {});
   tick(cfg);
 })().catch((e) => { log('시작 실패:', e.message); process.exit(1); });

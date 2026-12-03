@@ -1,10 +1,11 @@
 {
  "id": "daily-3d-viewer",
  "name": "3D/AR 뷰어 게시",
- "version": "0.1.2",
+ "version": "0.2.0",
  "description": "열린 설계를 GLB·USDZ·STEP으로 구글 드라이브 DAILY 3D DESIGN 폴더에 저장하고, 비밀번호로 보호되는 고객용 3D/AR 뷰어에 게시를 요청합니다.",
  "capabilities": [
-  "commands@0.2"
+  "commands@0.2",
+  "ui@0.1"
  ],
  "runtime": {
   "module": "daily-3d-viewer.wasm",
@@ -84,27 +85,20 @@
     ]
    },
    {
-    "name": "status",
+    "name": "panel",
     "effect": "read",
     "input_schema": {
-     "type": "object",
-     "properties": {
-      "project": {
-       "type": "string",
-       "title": "프로젝트(비우면 전체)",
-       "default": ""
-      }
-     }
+     "type": "object"
     },
     "slots": [
      {
       "kind": "menu",
-      "name": "뷰어 링크·비밀번호 보기"
+      "name": "3D 뷰어 패널 열기"
      },
      {
       "kind": "ribbon",
       "name": "Model",
-      "label": "뷰어 링크·비밀번호 보기"
+      "label": "3D 뷰어 패널 열기"
      }
     ]
    },
@@ -142,6 +136,27 @@
       "label": "뷰어 비밀번호 변경"
      }
     ]
+   },
+   {
+    "name": "panel-refresh",
+    "effect": "read",
+    "input_schema": {
+     "type": "object"
+    }
+   },
+   {
+    "name": "panel-password",
+    "effect": "edit",
+    "input_schema": {
+     "type": "object"
+    }
+   },
+   {
+    "name": "panel-edit",
+    "effect": "edit",
+    "input_schema": {
+     "type": "object"
+    }
    }
   ],
   "permissions": {
@@ -169,10 +184,103 @@
     "label": "3D 뷰어",
     "entries": [
      "publish",
-     "status",
+     "panel",
      "password"
     ]
    }
-  ]
+  ],
+  "ui": {
+   "ui_version": 1,
+   "panels": [
+    {
+     "id": "viewer",
+     "title": "3D 뷰어",
+     "zones": [
+      "right",
+      "bottom"
+     ],
+     "layout": {
+      "root": 0,
+      "nodes": [
+       {
+        "widget": {
+         "group": [
+          1,
+          2,
+          3,
+          4
+         ]
+        }
+       },
+       {
+        "widget": {
+         "toolbar": [
+          {
+           "label": "새로고침",
+           "icon": null,
+           "entry": "panel-refresh"
+          },
+          {
+           "label": "선택 프로젝트 비밀번호 새로 만들기",
+           "icon": null,
+           "entry": "panel-password"
+          }
+         ]
+        }
+       },
+       {
+        "widget": {
+         "text": "상태와 링크·비밀번호는 [새로고침]으로 갱신됩니다. 프로젝트 이름 칸을 고치면 이름이 바뀝니다."
+        }
+       },
+       {
+        "widget": {
+         "table": {
+          "bind": "/projects",
+          "row_id": "id",
+          "columns": [
+           {
+            "key": "name",
+            "label": "프로젝트",
+            "unit": null
+           },
+           {
+            "key": "state",
+            "label": "상태",
+            "unit": null
+           },
+           {
+            "key": "password",
+            "label": "비밀번호",
+            "unit": null
+           },
+           {
+            "key": "url",
+            "label": "링크",
+            "unit": null
+           },
+           {
+            "key": "models",
+            "label": "모델 수",
+            "unit": null
+           }
+          ],
+          "select": "single",
+          "on_select": null,
+          "on_edit": "panel-edit"
+         }
+        }
+       },
+       {
+        "widget": {
+         "text": "썸네일·링크 복사·상세 보기: 크롬에서 http://127.0.0.1:47391/"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "workspaces": []
+  }
  }
 }

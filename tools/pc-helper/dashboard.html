@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D 뷰어 관리 · Daily Design</title>
+<style>
+/* VOICE: 작업실 장비 패널처럼 담백하고 또렷하게
+   IDEA: 검은 바탕 위 흰 입력칸이 줄지어 선 도면 대장(臺帳), 오른쪽에 견본 썸네일
+   PICTURE: 프로젝트마다 PROJECT/LINK/PASSWORD 세 칸과 홈뷰 썸네일, 게시 중엔 모래시계 카드
+   COLOUR and TYPE: 검정 바탕, 흰 칸, 회색 라벨, 강조 오렌지 / 시스템 고딕
+   LAYOUT: 위에 게시 상태 카드, 아래로 프로젝트 행 목록, 행마다 ≡로 상세 펼침 */
+:root{--bg:#000;--panel:#111214;--field:#fff;--ink:#f2f2f0;--fieldInk:#151515;--mute:#9a9a96;--line:#2a2b2e;--acc:#e2571e;--ok:#3fb27f;--bad:#e5484d}
+*{box-sizing:border-box;min-width:0}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Pretendard","Noto Sans KR","Malgun Gothic",system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:18px clamp(16px,4vw,40px) 6px}
+h1{font-size:22px;line-height:1.1;margin:0;font-weight:800;letter-spacing:-.01em}
+header .sp{flex:1}
+header small{color:var(--mute)}
+button{font:inherit;cursor:pointer}
+.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:36px;padding:0 12px}
+.ghost:hover{border-color:var(--mute)}
+main{padding:8px clamp(16px,4vw,40px) 48px;max-width:980px}
+/* publish status card */
+#status{margin:10px 0 18px;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:16px 18px;display:none}
+#status.on{display:block}
+#status .top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+#status .title{font-weight:700;letter-spacing:.04em}
+#status .hint{color:var(--mute)}
+.hourglass{width:30px;height:30px;display:inline-grid;place-items:center;font-size:24px;animation:flip 1.6s ease-in-out infinite}
+@keyframes flip{0%,40%{transform:rotate(0)}50%,90%{transform:rotate(180deg)}100%{transform:rotate(180deg)}}
+@media(prefers-reduced-motion:reduce){.hourglass{animation:none}}
+.jobs{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:6px}
+.jobs li{display:flex;gap:10px;flex-wrap:wrap;align-items:baseline;color:var(--mute);font-size:14px}
+.jobs li b{color:var(--ink);font-weight:600}
+.badge{font-size:12px;border-radius:999px;padding:1px 8px;border:1px solid var(--line);white-space:nowrap}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--bad);border-color:var(--bad)}.badge.run{color:var(--acc);border-color:var(--acc)}
+/* project rows */
+.row{display:grid;grid-template-columns:96px minmax(0,1fr) 120px 40px;gap:8px 14px;align-items:start;padding:16px 0;border-top:1px solid var(--line)}
+.row.done{background:linear-gradient(90deg,rgba(226,87,30,.14),transparent 60%);border-radius:10px;padding-left:10px;padding-right:10px}
+.labels{display:grid;gap:8px;padding-top:4px}
+.labels span{height:30px;display:flex;align-items:center;justify-content:flex-end;font-size:13px;letter-spacing:.06em;color:#d6d6d2}
+.fields{display:grid;gap:8px}
+.f{position:relative;display:flex;height:30px;background:var(--field);color:var(--fieldInk);border-radius:2px}
+.f input{flex:1;border:0;background:transparent;color:inherit;font:inherit;font-size:14px;padding:0 10px;outline:none}
+.f input[readonly]{cursor:default}
+.f .v{flex:1;display:flex;align-items:center;padding:0 10px;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.f .tri{width:34px;border:0;border-left:1px solid #ddd;background:transparent;color:#888;font-size:12px}
+.f .tri:hover{color:#222}
+.menu{position:absolute;right:0;top:32px;z-index:5;background:#1b1c1f;border:1px solid var(--line);border-radius:10px;padding:6px;display:grid;min-width:170px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.menu button{background:transparent;border:0;color:var(--ink);text-align:left;padding:8px 10px;border-radius:6px}
+.menu button:hover{background:#2a2b2f}
+.edit{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.edit input{flex:1;min-width:160px;height:32px;border-radius:6px;border:1px solid var(--line);background:#0c0c0d;color:var(--ink);padding:0 10px;font:inherit}
+.edit .go{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:0 12px;height:32px}
+.thumb{display:grid;gap:4px;justify-items:center}
+.thumb .box{width:120px;height:120px;background:#fff;border-radius:2px;overflow:hidden;display:grid;place-items:center;color:#aaa;font-size:12px}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb span{font-size:12px;letter-spacing:.06em;color:#d6d6d2}
+.burger{width:40px;height:40px;border:0;background:transparent;color:#9a9a96;font-size:28px;line-height:1;margin-top:28px}
+.burger:hover,.burger[aria-expanded=true]{color:var(--ink)}
+.detail{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:none}
+.detail.on{display:block}
+.detail dl{display:grid;grid-template-columns:110px minmax(0,1fr);gap:4px 12px;margin:0 0 12px}
+.detail dt{color:var(--mute)}.detail dd{margin:0;overflow-wrap:anywhere}
+.detail table{width:100%;border-collapse:collapse;font-size:13px}
+.detail th,.detail td{text-align:left;padding:6px 8px;border-top:1px solid var(--line)}
+.detail th{color:var(--mute);font-weight:500}
+.detail td.n{text-align:right;white-space:nowrap}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1b1c1f;border:1px solid var(--line);padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+.empty{color:var(--mute);padding:24px 0}
+@media(max-width:640px){
+  .row{grid-template-columns:minmax(0,1fr) 40px}
+  .labels{display:none}
+  .fields .f::before{content:attr(data-l);position:absolute;top:-16px;left:0;font-size:11px;color:var(--mute)}
+  .fields{gap:22px;padding-top:16px}
+  .thumb{grid-column:1/2;justify-items:start}
+}
+</style></head><body>
+<header>
+  <h1>3D 뷰어 관리</h1>
+  <small id="sub">불러오는 중…</small>
+  <span class="sp"></span>
+  <button class="ghost" id="reload" type="button">목록 새로 읽기</button>
+</header>
+<main>
+  <section id="status" aria-live="polite"></section>
+  <div id="list"><p class="empty">프로젝트를 불러오는 중…</p></div>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script>
+{
+  const TOKEN = '__TOKEN__';
+  const $ = (s, el = document) => el.querySelector(s);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let data = null, open = new Set(), editing = null, timer = null;
+
+  function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 1800); }
+  async function copy(text, what) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) { const ta = document.createElement('textarea'); ta.value = text; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+    toast(what + ' 복사했습니다');
+  }
+  async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('오류 ' + r.status));
+    return j;
+  }
+
+  const kind = (j) => ({ publish: '게시', password: '비밀번호 변경', rename: '이름 변경' }[j.type] || j.type);
+  const when = (t) => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+
+  function renderStatus() {
+    const el = $('#status');
+    const active = data.jobs.filter((j) => j.status === 'queued' || j.status === 'processing');
+    const recent = data.jobs.filter((j) => j.finished && Date.now() - new Date(j.finished) < 15 * 60 * 1000);
+    if (!active.length && !recent.length) { el.classList.remove('on'); el.innerHTML = ''; return; }
+    el.classList.add('on');
+    let html = '';
+    if (active.length) {
+      html += `<div class="top"><span class="hourglass" aria-hidden="true">⏳</span><span class="title">PROCESSING…</span>
+        <span class="hint">게시까지 보통 1~2분 걸립니다. 이 화면은 저절로 갱신됩니다.</span></div>`;
+    } else {
+      const last = recent[0];
+      html += `<div class="top"><span class="title">${last.status === 'done' ? '✓ 완료' : '✕ 실패'}</span>
+        <span class="hint">${last.status === 'done' ? '아래 강조된 프로젝트에서 링크와 비밀번호를 확인하세요.' : esc(last.error)}</span></div>`;
+    }
+    html += '<ul class="jobs">' + [...active, ...recent].slice(0, 6).map((j) => {
+      const b = j.status === 'done' ? '<span class="badge ok">완료</span>' : j.status === 'failed' ? '<span class="badge bad">실패</span>'
+        : j.status === 'processing' ? '<span class="badge run">진행 중</span>' : '<span class="badge">대기</span>';
+      const what = j.type === 'rename' ? `${esc(j.from || j.project)} → ${esc(j.to || '')}` : `${esc(j.project)}${j.name ? ' / ' + esc(j.name) : ''}`;
+      return `<li>${b}<b>${kind(j)}</b><span>${what}</span><span>${esc(j.status === 'failed' ? j.error : j.step)}</span><span>${when(j.finished || j.started || j.queued)}</span></li>`;
+    }).join('') + '</ul>';
+    el.innerHTML = html;
+  }
+
+  function field(label, value, tri, mask) {
+    return `<div class="f" data-l="${label}"><span class="v" title="${esc(value)}">${esc(mask ? value : value) || '—'}</span>
+      <button class="tri" type="button" data-tri="${tri}" aria-label="${label} 메뉴">▼</button></div>`;
+  }
+
+  function renderList() {
+    const recentDone = new Set(data.jobs.filter((j) => j.status === 'done' && Date.now() - new Date(j.finished) < 15 * 60 * 1000).map((j) => j.project));
+    const list = $('#list');
+    if (!data.projects.length) { list.innerHTML = '<p class="empty">아직 게시된 프로젝트가 없습니다.</p>'; return; }
+    list.innerHTML = data.projects.map((p, i) => `
+      <article class="row${recentDone.has(p.name) ? ' done' : ''}" data-i="${i}">
+        <div class="labels"><span>PROJECT</span><span>LINK</span><span>PASSWORD</span></div>
+        <div class="fields">
+          ${field('PROJECT', p.name, 'project')}
+          ${field('LINK', p.url, 'link')}
+          ${field('PASSWORD', p.password, 'password')}
+          <div class="slot"></div>
+        </div>
+        <div class="thumb"><div class="box">${p.thumb ? `<img alt="${esc(p.name)} 홈뷰" src="${esc(p.thumb)}" onerror="this.replaceWith('없음')">` : (p.loaded ? '없음' : '…')}</div><span>THUMBNAIL</span></div>
+        <button class="burger" type="button" data-burger aria-expanded="${open.has(p.name)}" aria-label="${esc(p.name)} 자세히">≡</button>
+        <div class="detail${open.has(p.name) ? ' on' : ''}">${detail(p)}</div>
+      </article>`).join('');
+    if (editing) showEdit(editing.name, editing.kind, true);
+  }
+
+  function detail(p) {
+    const last = data.jobs.find((j) => j.project === p.name && j.finished);
+    const rows = p.models.map((m) => `<tr><td>${esc(m.title)}</td><td>${esc(m.group || '본체')}</td>
+      <td class="n">${m.size_mm ? m.size_mm.map((v) => Math.round(v)).join(' × ') + ' mm' : ''}</td><td class="n">${esc(m.updated || '')}</td></tr>`).join('');
+    return `<dl>
+        <dt>드라이브 폴더</dt><dd>${esc(p.dir)} ${p.dirExists ? '<button class="ghost" type="button" data-open>폴더 열기</button>' : '(드라이브에 폴더 없음)'}</dd>
+        <dt>뷰어 주소</dt><dd>${esc(p.url)}</dd>
+        <dt>모델 수</dt><dd>${p.modelCount ?? '확인 중'}</dd>
+        <dt>마지막 작업</dt><dd>${last ? `${kind(last)} · ${last.status === 'done' ? '완료' : '실패: ' + esc(last.error)} · ${when(last.finished)}` : '이번 실행 중 기록 없음'}</dd>
+      </dl>
+      ${rows ? `<table><thead><tr><th>모델</th><th>묶음</th><th class="n">크기(가로×높이×깊이)</th><th class="n">갱신</th></tr></thead><tbody>${rows}</tbody></table>` : ''}`;
+  }
+
+  function showEdit(name, kindOf, keepValue) {
+    const row = [...document.querySelectorAll('.row')].find((r) => data.projects[r.dataset.i].name === name);
+    if (!row) return;
+    const slot = $('.slot', row);
+    const prev = keepValue ? ($('input', slot) || {}).value : null;
+    editing = { name, kind: kindOf };
+    slot.innerHTML = kindOf === 'project'
+      ? `<form class="edit"><input name="v" value="${esc(prev ?? name)}" aria-label="새 프로젝트 이름" maxlength="80" required>
+          <button class="go" type="submit">이름 바꾸기</button><button class="ghost" type="button" data-cancel>취소</button></form>`
+      : `<form class="edit"><input name="v" value="${esc(prev ?? '')}" placeholder="비우면 자동 생성 (영문·숫자 8자 이상)" aria-label="새 비밀번호">
+          <button class="go" type="submit">비밀번호 변경</button><button class="ghost" type="button" data-cancel>취소</button></form>`;
+    const f = $('form', slot);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const v = f.v.value.trim();
+      try {
+        if (kindOf === 'project') await post('/api/rename', { from: name, to: v });
+        else await post('/api/password', { project: name, password: v });
+        editing = null; toast('요청했습니다. 위 상태 카드에서 진행을 볼 수 있습니다'); refresh();
+      } catch (err) { toast(err.message); }
+    };
+    $('[data-cancel]', slot).onclick = () => { editing = null; slot.innerHTML = ''; };
+    if (!keepValue) f.v.focus();
+  }
+
+  document.addEventListener('click', (e) => {
+    const menu = $('.menu');
+    if (menu && !menu.contains(e.target)) menu.remove();
+    const row = e.target.closest('.row');
+    const p = row ? data.projects[row.dataset.i] : null;
+    const tri = e.target.closest('[data-tri]');
+    if (tri && p) {
+      e.stopPropagation();
+      const items = {
+        project: [['이름 수정 (EDIT)', () => showEdit(p.name, 'project')]],
+        link: [['링크 복사 (COPY)', () => copy(p.url, '링크를')], ['새 탭에서 열기', () => window.open(p.url, '_blank', 'noopener')]],
+        password: [['비밀번호 복사', () => copy(p.password, '비밀번호를')], ['비밀번호 변경 (CHANGE)', () => showEdit(p.name, 'password')]],
+      }[tri.dataset.tri];
+      const m = document.createElement('div'); m.className = 'menu';
+      for (const [label, fn] of items) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+        b.onclick = (ev) => { ev.stopPropagation(); m.remove(); fn(); };
+        m.append(b);
+      }
+      tri.parentElement.append(m);
+      return;
+    }
+    if (e.target.closest('[data-burger]') && p) {
+      open.has(p.name) ? open.delete(p.name) : open.add(p.name);
+      const b = e.target.closest('[data-burger]');
+      b.setAttribute('aria-expanded', String(open.has(p.name)));
+      $('.detail', row).classList.toggle('on', open.has(p.name));
+      return;
+    }
+    if (e.target.closest('[data-open]') && p) post('/api/open', { project: p.name }).catch((err) => toast(err.message));
+  });
+
+  async function refresh(force) {
+    clearTimeout(timer);
+    try {
+      const r = await fetch('/api/state' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
+      data = await r.json();
+      $('#sub').textContent = `프로젝트 ${data.projects.length}개 · 이 PC 전용 화면`;
+      renderStatus();
+      if (!document.querySelector('.menu') && !(editing && document.activeElement && document.activeElement.closest('.edit'))) renderList();
+    } catch (_) { $('#sub').textContent = '도우미에 연결하지 못했습니다. 도우미가 켜져 있는지 확인해 주세요.'; }
+    const busy = data && data.jobs.some((j) => j.status === 'queued' || j.status === 'processing');
+    timer = setTimeout(() => refresh(false), busy ? 2000 : 8000);
+  }
+  $('#reload').onclick = () => { refresh(true); toast('GitHub에서 목록을 다시 읽습니다'); };
+  refresh(false);
+}
+</script>
+</body></html>

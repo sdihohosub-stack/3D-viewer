@@ -6,10 +6,14 @@
 //! encrypts the model and publishes it to the viewer, then writes `_3d_viewer/info.json`, which this
 //! plugin reads to show the project's link and password.
 
-wit_bindgen::generate!({ path: "wit", world: "command-plugin" });
+wit_bindgen::generate!({ path: "wit", world: "panel-plugin" });
 
 use craft::plugin::types::{FieldFailure, PluginError};
-use craft::plugin::{clock, commands, files, log};
+use craft::plugin::types::{Datum, Value as UiValue};
+use craft::plugin::ui::{
+    ButtonSpec, Column, Declarations, DockZone, Layout, Node, PanelSpec, SelectionMode, TableSpec, UiEvent, Widget,
+};
+use craft::plugin::{clock, commands, files, log, ui};
 use exports::craft::plugin::entry::Guest;
 use serde_json::{Value, json};
 
@@ -26,6 +30,13 @@ impl Guest for Plugin {
             "publish" => publish(&p),
             "status" => status(&p),
             "password" => password(&p),
+            "panel" => {
+                let _ = ui::show_panel(PANEL, true);
+                refresh_panel(None)
+            }
+            "panel-refresh" => refresh_panel(None),
+            "panel-password" => panel_password(&p),
+            "panel-edit" => panel_edit(&p),
             _ => Err(invalid("entry", format!("no entry `{entry}`"))),
         }
     }
@@ -198,6 +209,8 @@ fn publish(p: &Value) -> Result<String, PluginError> {
     };
     // The status bar shows the last warning of an edit entry: use it to show the link.
     log::log(log::Level::Warn, &msg);
+    let _ = ui::show_panel(PANEL, true);
+    let _ = refresh_panel(Some(format!("⏳ 게시 요청을 보냈습니다: {project} / {name} · 1~2분 뒤 [새로고침]")));
     Ok(json!({"request": id, "project": project, "model": name, "message": msg}).to_string())
 }
 
@@ -254,6 +267,178 @@ fn password(p: &Value) -> Result<String, PluginError> {
     let msg = format!("{project} 비밀번호 변경 요청을 보냈습니다. 1~2분 뒤 '링크·비밀번호 보기'에서 새 비밀번호를 확인해 주세요");
     log::log(log::Level::Warn, &msg);
     Ok(json!({"request": id, "message": msg}).to_string())
+}
+
+// ---------------------------------------------------------------- docked panel
+
+const PANEL: &str = "viewer";
+const DASHBOARD: &str = "http://127.0.0.1:47391/";
+
+impl exports::craft::plugin::ui_provider::Guest for Plugin {
+    fn describe() -> Declarations {
+        declarations()
+    }
+    fn on_event(_event: UiEvent) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn on_enter(_workspace: String) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn on_exit(_workspace: String) -> Result<(), PluginError> {
+        Ok(())
+    }
+}
+
+/// Must match `runtime.ui` in plugin.json exactly.
+fn declarations() -> Declarations {
+    let col = |key: &str, label: &str| Column { key: key.into(), label: label.into(), unit: None };
+    let btn = |label: &str, entry: &str| ButtonSpec { label: label.into(), icon: None, entry: entry.into() };
+    Declarations {
+        ui_version: 1,
+        panels: vec![PanelSpec {
+            id: PANEL.into(),
+            title: "3D 뷰어".into(),
+            zones: vec![DockZone::Right, DockZone::Bottom],
+            layout: Layout {
+                root: 0,
+                nodes: vec![
+                    Node { widget: Widget::Group(vec![1, 2, 3, 4]) },
+                    Node { widget: Widget::Toolbar(vec![btn("새로고침", "panel-refresh"), btn("선택 프로젝트 비밀번호 새로 만들기", "panel-password")]) },
+                    Node { widget: Widget::Text("상태와 링크·비밀번호는 [새로고침]으로 갱신됩니다. 프로젝트 이름 칸을 고치면 이름이 바뀝니다.".into()) },
+                    Node {
+                        widget: Widget::Table(TableSpec {
+                            bind: "/projects".into(),
+                            row_id: "id".into(),
+                            columns: vec![
+                                col("name", "프로젝트"),
+                                col("state", "상태"),
+                                col("password", "비밀번호"),
+                                col("url", "링크"),
+                                col("models", "모델 수"),
+                            ],
+                            select: SelectionMode::Single,
+                            on_select: None,
+                            on_edit: Some("panel-edit".into()),
+                        }),
+                    },
+                    Node { widget: Widget::Text(format!("썸네일·링크 복사·상세 보기: 크롬에서 {DASHBOARD}")) },
+                ],
+            },
+        }],
+        workspaces: vec![],
+    }
+}
+
+fn text(path: String, v: impl Into<String>) -> Datum {
+    Datum { path, value: UiValue::Text(v.into()) }
+}
+
+/// Fill the panel's table from `_3d_viewer/info.json` (written by the PC helper).
+fn refresh_panel(note: Option<String>) -> Result<String, PluginError> {
+    let info = read_info();
+    let mut data = Vec::new();
+    let jobs: Vec<Value> = info.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut names: Vec<String> = info
+        .get("projects")
+        .and_then(Value::as_object)
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    let state_of = |name: &str| -> String {
+        for j in &jobs {
+            if j.get("project").and_then(Value::as_str) != Some(name) {
+                continue;
+            }
+            let st = j.get("status").and_then(Value::as_str).unwrap_or("");
+            let step = j.get("step").and_then(Value::as_str).unwrap_or("");
+            return match st {
+                "queued" => "⏳ 대기 중".into(),
+                "processing" => format!("⏳ {step}"),
+                "done" => format!("✓ 완료 {}", j.get("finished").and_then(Value::as_str).map(short_time).unwrap_or_default()),
+                "failed" => format!("✕ 실패: {}", j.get("error").and_then(Value::as_str).unwrap_or("")),
+                _ => String::new(),
+            };
+        }
+        String::new()
+    };
+    for (i, name) in names.iter().enumerate() {
+        let pr = &info["projects"][name];
+        let base = format!("/projects/{i}");
+        data.push(text(format!("{base}/id"), name.clone()));
+        data.push(text(format!("{base}/name"), name.clone()));
+        data.push(text(format!("{base}/state"), state_of(name)));
+        data.push(text(format!("{base}/password"), pr.get("password").and_then(Value::as_str).unwrap_or("")));
+        data.push(text(format!("{base}/url"), pr.get("url").and_then(Value::as_str).unwrap_or("")));
+        data.push(Datum { path: format!("{base}/models"), value: UiValue::Integer(pr.get("models").and_then(Value::as_i64).unwrap_or(0)) });
+    }
+    // jobs for projects not created yet (first publish of a new project)
+    let mut i = names.len();
+    for j in &jobs {
+        let pj = j.get("project").and_then(Value::as_str).unwrap_or("");
+        let st = j.get("status").and_then(Value::as_str).unwrap_or("");
+        if pj.is_empty() || names.iter().any(|n| n == pj) || !(st == "queued" || st == "processing") {
+            continue;
+        }
+        let base = format!("/projects/{i}");
+        data.push(text(format!("{base}/id"), format!("~{pj}")));
+        data.push(text(format!("{base}/name"), pj.to_string()));
+        data.push(text(format!("{base}/state"), format!("⏳ {} (새 프로젝트)", j.get("step").and_then(Value::as_str).unwrap_or(""))));
+        data.push(text(format!("{base}/password"), "만드는 중…"));
+        data.push(text(format!("{base}/url"), "만드는 중…"));
+        data.push(Datum { path: format!("{base}/models"), value: UiValue::Integer(0) });
+        names.push(pj.to_string());
+        i += 1;
+    }
+    let _ = ui::clear_data(PANEL);
+    ui::set_data(PANEL, &data)?;
+    if info.is_null() {
+        log::log(log::Level::Warn, "PC 도우미 정보가 없습니다. 도우미가 실행 중인지 확인해 주세요");
+    } else if let Some(n) = note {
+        log::log(log::Level::Warn, &n);
+    }
+    Ok(json!({"projects": names.len()}).to_string())
+}
+
+fn short_time(iso: &str) -> String {
+    // "2026-12-03T04:40:53.460Z" -> "12-03 04:40" (UTC; the dashboard shows local time)
+    iso.get(5..16).map(|s| s.replace('T', " ")).unwrap_or_default()
+}
+
+fn event_row(p: &Value) -> Option<String> {
+    p.get("row").and_then(Value::as_str).map(str::to_string)
+}
+
+fn event_text(p: &Value) -> Option<String> {
+    match p.get("value") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Object(o)) => o.get("text").and_then(Value::as_str).map(str::to_string),
+        _ => None,
+    }
+}
+
+fn panel_password(p: &Value) -> Result<String, PluginError> {
+    let Some(project) = event_row(p).filter(|r| !r.starts_with('~')) else {
+        log::log(log::Level::Warn, "표에서 프로젝트를 먼저 선택해 주세요");
+        return Ok(json!({}).to_string());
+    };
+    let id = write_request("password", json!({"project": project, "password": ""}))?;
+    refresh_panel(Some(format!("⏳ {project} 비밀번호를 새로 만드는 중입니다 · 1~2분 뒤 [새로고침]")))?;
+    Ok(json!({"request": id}).to_string())
+}
+
+fn panel_edit(p: &Value) -> Result<String, PluginError> {
+    let path = p.get("path").and_then(Value::as_str).unwrap_or("");
+    let row = event_row(p).unwrap_or_default();
+    if !path.ends_with("/name") || row.is_empty() || row.starts_with('~') {
+        return refresh_panel(Some("프로젝트 이름 칸만 고칠 수 있습니다".into()));
+    }
+    let to = clean("name", &event_text(p).unwrap_or_default())?;
+    if to == row {
+        return refresh_panel(None);
+    }
+    let id = write_request("rename", json!({"from": row, "to": to}))?;
+    refresh_panel(Some(format!("⏳ 프로젝트 이름 변경 요청: {row} → {to} · 1~2분 뒤 [새로고침]")))?;
+    Ok(json!({"request": id}).to_string())
 }
 
 export!(Plugin);
