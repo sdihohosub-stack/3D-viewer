@@ -41,6 +41,8 @@ def plan(search_path, state_path, work):
         if not p or p[0].startswith('_'):
             continue  # files directly in the root folder have no project; '_…' folders are internal
         stem = f['title'].rsplit('.', 1)[0]
+        if stem.endswith('_3D뷰어'):
+            stem = stem[:-len('_3D뷰어')]
         if f"{p[0]}/{'/'.join(p[1:])}/{stem}" in state.get('local', {}):
             continue  # published straight from SolidCraft by the PC helper
         out.append(dict(id=f['id'], title=f['title'], ext=ext, size=int(f.get('fileSize', 0)),

@@ -222,7 +222,8 @@ async function waitStable(file, maxMs = 10 * 60 * 1000) {
 }
 
 async function doPublish(cfg, req) {
-  const glbPath = path.join(cfg.driveRoot, req.glb), usdzPath = path.join(cfg.driveRoot, req.usdz);
+  const staged = req.staged || { glb: req.glb, usdz: req.usdz };
+  const glbPath = path.join(cfg.driveRoot, staged.glb), usdzPath = path.join(cfg.driveRoot, staged.usdz);
   if (!(await waitStable(glbPath)) || !(await waitStable(usdzPath))) throw new Error('내보낸 GLB/USDZ 파일을 찾지 못했습니다');
   const glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
   const st = await readState(cfg);
@@ -252,10 +253,32 @@ async function doPublish(cfg, req) {
     out.push({ path: `p/${p.slug}/catalog.enc`, data: enc(key, Buffer.from(JSON.stringify(cat), 'utf8')) });
     await commit(cfg, base, out, `3D 뷰어: ${req.project} / ${req.name} 게시`);
   });
+  // move the exported files from _3d_viewer/ into DAILY 3D DESIGN/<project>/<folder>/
+  const placed = [];
+  if (req.staged) {
+    const dir = path.join(cfg.driveRoot, ...(req.target_dir || req.project).split('/'));
+    await fsp.mkdir(dir, { recursive: true });
+    const ours = new Set(ls.files || []);
+    for (const ext of ['glb', 'usdz', 'step']) {
+      if (!req.staged[ext]) continue;
+      const src = path.join(cfg.driveRoot, req.staged[ext]);
+      if (ext === 'step' && !(await waitStable(src, 5 * 60 * 1000))) continue;
+      let dst = path.join(dir, `${req.name}.${ext}`);
+      // never overwrite a file the helper did not put there (e.g. the designer's own STEP)
+      if (fs.existsSync(dst) && !ours.has(dst)) dst = path.join(dir, `${req.name}_3D뷰어.${ext}`);
+      try {
+        await fsp.rm(dst, { force: true });
+        await fsp.rename(src, dst);
+      } catch (_) {
+        await fsp.copyFile(src, dst); await fsp.rm(src, { force: true }).catch(() => {});
+      }
+      placed.push(dst);
+    }
+  }
   Object.assign(ls, { project: req.project, title: req.name, group: req.folder || '', size_mm: req.size_mm || null,
-    updated: now(), thumb: !!png });
+    updated: now(), thumb: !!png, files: placed.length ? placed : (ls.files || []) });
   await writeState(cfg, st);
-  return { project: req.project, model: req.name, new_project: created };
+  return { project: req.project, model: req.name, new_project: created, saved: placed.map((f) => path.relative(cfg.driveRoot, f)) };
 }
 
 async function doPassword(cfg, req) {
@@ -333,9 +356,14 @@ async function setup() {
   try { cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch (_) {}
   const found = findDriveRoot();
   console.log(`\n구글 드라이브 '${ROOT_NAME}' 폴더: ${found || '(찾지 못함)'}`);
-  const root = (await ask(found ? '맞으면 Enter, 다르면 경로 입력: ' : `'${ROOT_NAME}' 폴더 경로 입력: `)).trim();
+  const looksToken = (s) => /^(github_pat_|ghp_|gho_|ghu_|ghs_)/.test(s);
+  let root = (await ask(found ? '맞으면 Enter, 다르면 경로 입력: ' : `'${ROOT_NAME}' 폴더 경로 입력: `)).trim().replace(/^"|"$/g, '');
+  let tok = '';
+  if (looksToken(root)) { tok = root; root = ''; console.log('(토큰으로 보여서 토큰으로 저장합니다)'); }
+  if (root && !fs.existsSync(root)) { console.log('그 경로가 없어서 자동으로 찾은 경로를 씁니다.'); root = ''; }
   cfg.driveRoot = root || found;
-  const tok = (await ask(`GitHub 토큰 입력${cfg.token ? '(Enter: 기존 유지)' : ''}: `)).trim();
+  if (!cfg.driveRoot) throw new Error(`'${ROOT_NAME}' 폴더를 찾지 못했습니다`);
+  if (!tok) tok = (await ask(`GitHub 토큰 붙여넣기${cfg.token ? '(Enter: 기존 유지)' : ''}: `)).trim();
   if (tok) cfg.token = tok;
   cfg.repo = cfg.repo || 'sdihohosub-stack/3D-viewer';
   rl.close();
@@ -380,7 +408,7 @@ async function setup() {
   await fsp.mkdir(cfg.reqDir, { recursive: true });
   log('도우미 시작:', cfg.driveRoot);
   await writeInfo(cfg).catch((e) => log('info.json 쓰기 실패:', e.message));
-  if (process.argv.includes('--once')) { await tick(cfg); return; }
+  if (process.argv.includes('--once')) { await tick(cfg); process.exit(0); }
   setInterval(() => tick(cfg), 5000);
   setInterval(() => writeInfo(cfg).catch(() => {}), 6 * 60 * 60 * 1000);
   tick(cfg);

@@ -118,8 +118,19 @@ fn request_id() -> String {
     format!("{:020}", clock::now())
 }
 
+fn is_preview() -> bool {
+    run("plugin.preview", json!({}))
+        .ok()
+        .and_then(|v| v.get("preview").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
 fn write_request(kind: &str, body: Value) -> Result<String, PluginError> {
-    let id = request_id();
+    write_request_with_id(&request_id(), kind, body)
+}
+
+fn write_request_with_id(id: &str, kind: &str, body: Value) -> Result<String, PluginError> {
+    let id = id.to_string();
     let mut body = body;
     body["type"] = json!(kind);
     body["id"] = json!(id);
@@ -144,22 +155,35 @@ fn publish(p: &Value) -> Result<String, PluginError> {
         _ => "standard",
     };
 
+    // The dialog's live preview runs this entry on a scratch design: export nothing there.
+    if is_preview() {
+        return Ok(json!({"message": "실행을 누르면 내보내고 게시를 요청합니다"}).to_string());
+    }
     let dir = if sub.is_empty() { project.clone() } else { format!("{project}/{sub}") };
-    let base = format!("grant:{GRANT}/{dir}/{name}");
+    // SolidCraft cannot create folders, so export into `_3d_viewer` (made by the PC helper);
+    // the helper moves the files into DAILY 3D DESIGN/<project>/<folder>/ after publishing.
+    let id = request_id();
+    let stage = format!("_3d_viewer/{id}");
+    let base = format!("grant:{GRANT}/{stage}");
     log::log(log::Level::Info, &format!("{dir}/{name} 내보내는 중"));
 
     run("file.export", json!({"path": format!("{base}.glb"), "format": "glb", "quality": quality}))?;
     run("file.export", json!({"path": format!("{base}.usdz"), "format": "usd", "purpose": "distribution", "quality": quality}))?;
-    if p.get("step").and_then(Value::as_bool).unwrap_or(true) {
+    let with_step = p.get("step").and_then(Value::as_bool).unwrap_or(true);
+    if with_step {
         run("file.export_step", json!({"path": format!("{base}.step")}))?;
     }
 
     let size = overall_size();
-    let id = write_request(
+    let id = write_request_with_id(
+        &id,
         "publish",
         json!({
-            "project": project, "folder": sub, "name": name,
-            "glb": format!("{dir}/{name}.glb"), "usdz": format!("{dir}/{name}.usdz"),
+            "project": project, "folder": sub, "name": name, "target_dir": dir,
+            "staged": {
+                "glb": format!("{stage}.glb"), "usdz": format!("{stage}.usdz"),
+                "step": if with_step { json!(format!("{stage}.step")) } else { Value::Null },
+            },
             "size_mm": size,
         }),
     )?;
@@ -211,6 +235,9 @@ fn status(p: &Value) -> Result<String, PluginError> {
 }
 
 fn password(p: &Value) -> Result<String, PluginError> {
+    if is_preview() {
+        return Ok(json!({"message": "실행을 누르면 비밀번호 변경을 요청합니다"}).to_string());
+    }
     let project = clean("project", str_param(p, "project"))?;
     let new_pw = str_param(p, "new_password").trim().to_string();
     let norm: String = new_pw.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();

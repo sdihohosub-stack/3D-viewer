@@ -1,7 +1,7 @@
 {
  "id": "daily-3d-viewer",
  "name": "3D/AR 뷰어 게시",
- "version": "0.1.0",
+ "version": "0.1.1",
  "description": "열린 설계를 GLB·USDZ·STEP으로 구글 드라이브 DAILY 3D DESIGN 폴더에 저장하고, 비밀번호로 보호되는 고객용 3D/AR 뷰어에 게시를 요청합니다.",
  "capabilities": [
   "commands@0.2"
@@ -12,7 +12,8 @@
    "file.export",
    "file.export_step",
    "doc.info",
-   "inspect.measure"
+   "inspect.measure",
+   "plugin.preview"
   ],
   "entries": [
    {
