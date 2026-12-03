@@ -151,7 +151,9 @@ async function commit(cfg, base, files, message) {
   const c = await gh(cfg, 'POST', `/repos/${cfg.repo}/git/commits`, {
     message: message + '\n\n(daily-3d-helper)', tree: t.sha, parents: [base.sha],
   });
-  await gh(cfg, 'PATCH', `/repos/${cfg.repo}/git/refs/heads/${cfg.branch}`, { sha: c.sha, force: false });
+  try {
+    await gh(cfg, 'PATCH', `/repos/${cfg.repo}/git/refs/heads/${cfg.branch}`, { sha: c.sha, force: false });
+  } catch (e) { if (e.status === 422) e.conflict = true; throw e; }
   return c.sha;
 }
 // Retry a whole publish step when someone else (the cloud job) pushed meanwhile.
@@ -159,7 +161,7 @@ async function withFreshHead(cfg, fn) {
   for (let i = 0; ; i++) {
     const base = await head(cfg);
     try { return await fn(base); }
-    catch (e) { if (e.status === 422 && i < 3) { log('저장소가 바뀌어 다시 시도합니다'); await sleep(1500); continue; } throw e; }
+    catch (e) { if (e.conflict && i < 3) { log('저장소가 바뀌어 다시 시도합니다'); await sleep(1500); continue; } throw e; }
   }
 }
 
@@ -225,6 +227,11 @@ async function doPublish(cfg, req) {
   const staged = req.staged || { glb: req.glb, usdz: req.usdz };
   const glbPath = path.join(cfg.driveRoot, staged.glb), usdzPath = path.join(cfg.driveRoot, staged.usdz);
   if (!(await waitStable(glbPath)) || !(await waitStable(usdzPath))) throw new Error('내보낸 GLB/USDZ 파일을 찾지 못했습니다');
+  const MAX = 90 * 1024 * 1024;  // GitHub refuses larger files; phones struggle long before this
+  for (const [n, f] of [['GLB', glbPath], ['USDZ', usdzPath]]) {
+    const size = (await fsp.stat(f)).size;
+    if (size > MAX) throw new Error(`${n} 파일이 ${(size / 1048576).toFixed(0)}MB로 너무 큽니다. 애드인의 메시 품질을 '가벼움'으로 다시 게시해 주세요`);
+  }
   const glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
   const st = await readState(cfg);
   st.projects = st.projects || {}; st.local = st.local || {};
@@ -339,6 +346,7 @@ async function tick(cfg) {
       } catch (e) {
         last = { request: req.id, type: req.type, project: req.project, ok: false, time: now(), error: e.message };
         log('실패:', e.message);
+        if (req.staged) for (const f of Object.values(req.staged)) if (f) await fsp.rm(path.join(cfg.driveRoot, f), { force: true }).catch(() => {});
       }
       await fsp.mkdir(cfg.doneDir, { recursive: true });
       await fsp.writeFile(path.join(cfg.doneDir, n), JSON.stringify({ ...req, result: last }, null, 1), 'utf8');

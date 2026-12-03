@@ -1,7 +1,7 @@
 {
  "id": "daily-3d-viewer",
  "name": "3D/AR 뷰어 게시",
- "version": "0.1.1",
+ "version": "0.1.2",
  "description": "열린 설계를 GLB·USDZ·STEP으로 구글 드라이브 DAILY 3D DESIGN 폴더에 저장하고, 비밀번호로 보호되는 고객용 3D/AR 뷰어에 게시를 요청합니다.",
  "capabilities": [
   "commands@0.2"
@@ -51,17 +51,18 @@
        "oneOf": [
         {
          "const": "standard",
-         "title": "표준"
+         "title": "표준 (권장, 0.1 mm)"
+        },
+        {
+         "const": "light",
+         "title": "가벼움 (0.2 mm, 큰 조립품)"
         },
         {
          "const": "fine",
-         "title": "정밀"
-        },
-        {
-         "const": "finest",
-         "title": "최고 정밀(파일이 커짐)"
+         "title": "정밀 (0.05 mm, 파일이 커짐)"
         }
-       ]
+       ],
+       "description": "곡면을 삼각형으로 나눌 때의 허용 오차. 파일이 너무 크다고 나오면 가벼움을 고르세요."
       },
       "step": {
        "type": "boolean",

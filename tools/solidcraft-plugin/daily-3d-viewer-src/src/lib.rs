@@ -149,10 +149,13 @@ fn publish(p: &Value) -> Result<String, PluginError> {
         n => n.to_string(),
     };
     let name = clean("name", &name)?;
-    let quality = match str_param(p, "quality") {
-        "fine" => "fine",
-        "finest" => "finest",
-        _ => "standard",
+    // Chord tolerance in mm (how far a facet may stand off a curved face). SolidCraft's own
+    // "standard" quality is relative to each body's size and can give 100 MB+ files for an
+    // assembly, which phones and GitHub Pages cannot take; a fixed chord keeps them small.
+    let chord = match str_param(p, "quality") {
+        "light" => 0.2,
+        "fine" => 0.05,
+        _ => 0.1,
     };
 
     // The dialog's live preview runs this entry on a scratch design: export nothing there.
@@ -167,8 +170,8 @@ fn publish(p: &Value) -> Result<String, PluginError> {
     let base = format!("grant:{GRANT}/{stage}");
     log::log(log::Level::Info, &format!("{dir}/{name} 내보내는 중"));
 
-    run("file.export", json!({"path": format!("{base}.glb"), "format": "glb", "quality": quality}))?;
-    run("file.export", json!({"path": format!("{base}.usdz"), "format": "usd", "purpose": "distribution", "quality": quality}))?;
+    run("file.export", json!({"path": format!("{base}.glb"), "format": "glb", "chord": chord}))?;
+    run("file.export", json!({"path": format!("{base}.usdz"), "format": "usd", "purpose": "distribution", "chord": chord}))?;
     let with_step = p.get("step").and_then(Value::as_bool).unwrap_or(true);
     if with_step {
         run("file.export_step", json!({"path": format!("{base}.step")}))?;
