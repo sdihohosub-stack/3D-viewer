@@ -94,18 +94,31 @@ def collect(scene_or_mesh, assume_mm):
         key = (rgba, round(met, 3), round(rou, 3))
         v = trimesh.transformations.transform_points(g.vertices, T)
         n = g.vertex_normals @ T[:3, :3].T
-        grp = groups.setdefault(key, [[], [], [], 0])
-        grp[0].append(v); grp[1].append(n); grp[2].append(g.faces + grp[3]); grp[3] += len(v)
+        grp = groups.setdefault(key, [[], [], [], 0, []])
+        grp[0].append(v); grp[1].append(n); grp[2].append(g.faces + grp[3])
+        if has_open_edges(g.vertices, g.faces):  # a surface: mirrored in the USDZ (iPhone AR shows one side only)
+            grp[4].append(np.arange(len(g.faces)) + sum(len(f) for f in grp[2][:-1]))
+        grp[3] += len(v)
     meshes = []
-    for key, (vs, ns, fs, _) in sorted(groups.items(), key=lambda kv: -kv[1][3]):
+    for key, (vs, ns, fs, _, opn) in sorted(groups.items(), key=lambda kv: -kv[1][3]):
         V = np.vstack(vs).astype(np.float64)
         N = np.vstack(ns).astype(np.float32)
         F = np.vstack(fs).astype(np.uint32)
         if assume_mm:
             V = V * 0.001
         N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
-        meshes.append([key, V, N, F])
+        meshes.append([key, V, N, F, np.concatenate(opn) if opn else np.zeros(0, int)])
     return meshes
+
+
+def has_open_edges(V, F):
+    """True when the triangles (points welded at 0.01 mm) leave an edge with only one face."""
+    _, inv = np.unique(np.round(np.asarray(V, float) * (1e2 if np.abs(V).max() > 10 else 1e5)), axis=0, return_inverse=True)
+    W = inv.ravel()[np.asarray(F)]
+    e = np.sort(np.concatenate([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]]), axis=1)
+    e = e[e[:, 0] != e[:, 1]]
+    _, cnt = np.unique(e, axis=0, return_counts=True)
+    return bool((cnt == 1).any())
 
 
 def write_outputs(meshes, outdir, zup_source=False):
@@ -121,7 +134,7 @@ def write_outputs(meshes, outdir, zup_source=False):
         m[1] = (m[1] + off).astype(np.float32)
 
     out = trimesh.Scene()
-    for i, (key, V, N, F) in enumerate(meshes):
+    for i, (key, V, N, F, _) in enumerate(meshes):
         col, met, rou = key
         mat = trimesh.visual.material.PBRMaterial(name=f"mat_{i}", baseColorFactor=list(col),
                                                   metallicFactor=met, roughnessFactor=rou, doubleSided=True)
@@ -138,8 +151,12 @@ def write_outputs(meshes, outdir, zup_source=False):
     stage.SetDefaultPrim(root.GetPrim())
     UsdGeom.Xform.Define(stage, '/model/Geom')
     UsdGeom.Scope.Define(stage, '/model/Materials')
-    for i, (key, V, N, F) in enumerate(meshes):
+    for i, (key, V, N, F, opn) in enumerate(meshes):
         col, met, rou = key
+        if len(opn):  # surfaces: add a mirrored copy with its own points and flipped normals
+            used, back = np.unique(F[opn][:, ::-1], return_inverse=True)
+            back = back.reshape(-1, 3) + len(V)
+            V, N, F = np.vstack([V, V[used]]), np.vstack([N, -N[used]]), np.vstack([F, back])
         mp = f'/model/Materials/mat_{i}'
         mat = UsdShade.Material.Define(stage, mp)
         sh = UsdShade.Shader.Define(stage, mp + '/PBR')

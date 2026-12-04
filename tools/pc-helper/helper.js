@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const http = require('http');
 const { spawn } = require('child_process');
 const readline = require('readline');
+const { usdzBothSides, glbDoubleSided } = require('./surfaces');
 
 const HERE = __dirname;
 const CONFIG = path.join(HERE, 'config.json');
@@ -233,7 +234,18 @@ async function doPublish(cfg, req, job) {
     const size = (await fsp.stat(f)).size;
     if (size > MAX) throw new Error(`${n} 파일이 ${(size / 1048576).toFixed(0)}MB로 너무 큽니다. 애드인의 메시 품질을 '가벼움'으로 다시 게시해 주세요`);
   }
-  const glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
+  let glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
+  // zero-thickness surfaces: visible from both sides (iPhone AR draws only the front of each triangle)
+  try {
+    const g = glbDoubleSided(glb);
+    if (g.changed) { glb = g.buf; await fsp.writeFile(glbPath, glb); }
+    const u = usdzBothSides(usdz);
+    if (u.fixed.length) {
+      usdz = u.buf; await fsp.writeFile(usdzPath, usdz);
+      job.surfaces = u.fixed;
+      log(`양면 처리한 서페이스 ${u.fixed.length}개: ${u.fixed.slice(0, 8).join(', ')}${u.fixed.length > 8 ? ' …' : ''}`);
+    } else if (u.skipped) log('USDZ 양면 처리 건너뜀:', u.skipped);
+  } catch (e) { log('양면 처리 실패(원본으로 게시):', e.message); }
   const st = await readState(cfg);
   st.projects = st.projects || {}; st.local = st.local || {};
   let created = false;
