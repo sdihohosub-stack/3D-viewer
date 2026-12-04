@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Daily Design · 3D 뷰어</title>
+<link rel="stylesheet" href="../../assets/app.css">
+</head><body>
+<div id="kakao"><span>카카오톡 안에서는 AR이 동작하지 않을 수 있습니다.</span><a id="kakaoOpen" href="#">기본 브라우저로 열기</a></div>
+<section id="lock" style="visibility:hidden">
+  <form id="lockForm" autocomplete="off">
+    <div class="brand">Daily Design</div>
+    <h1>3D 모델 보기</h1>
+    <p>전달받은 비밀번호를 입력해 주세요.</p>
+    <input id="pw" type="password" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="비밀번호" aria-label="비밀번호">
+    <label class="keep"><input id="keep" type="checkbox" checked> 이 기기에서 기억하기</label>
+    <button id="go" class="go" type="submit">열기</button>
+    <div id="err" class="err" role="alert"></div>
+  </form>
+</section>
+<div id="app">
+  <header>
+    <h1 id="project"></h1>
+    <span class="meta"><span id="mtitle"></span> <b id="msize"></b></span>
+    <span class="sp"></span>
+    <button id="lockout" class="out" type="button">잠그기</button>
+  </header>
+  <div class="body">
+    <aside id="list" aria-label="모델 목록"></aside>
+    <main>
+      <div class="stage">
+        <div id="status">모델을 불러오는 중…</div>
+        <model-viewer id="mv" alt="3D 모델" camera-controls touch-action="none" auto-rotate auto-rotate-delay="1500" rotation-per-second="20deg"
+          ar ar-modes="webxr quick-look" ar-scale="fixed"
+          shadow-intensity="0.9" shadow-softness="0.8" exposure="0.85" tone-mapping="aces" environment-image="legacy"
+          camera-orbit="-35deg 72deg auto" interaction-prompt="none" interpolation-decay="120"><button slot="ar-button" id="arbtn">AR로 보기</button></model-viewer>
+        <div class="hint">드래그: 회전 · 휠/핀치: 확대 · 우클릭 드래그/두 손가락: 이동 · 더블클릭: 그 지점으로 초점</div>
+      </div>
+      <nav aria-label="시점">
+        <button type="button" data-o="-35deg 72deg auto">기본</button>
+        <button type="button" data-o="0deg 90deg auto">정면</button>
+        <button type="button" data-o="90deg 90deg auto">우측면</button>
+        <button type="button" data-o="180deg 90deg auto">후면</button>
+        <button type="button" data-o="-90deg 90deg auto">좌측면</button>
+        <button type="button" data-o="0deg 0.01deg auto">윗면</button>
+        <span class="sp"></span>
+        <button id="rot" type="button" aria-pressed="true">자동 회전</button>
+      </nav>
+    </main>
+  </div>
+</div>
+<script>window.P = {"salt": "iqAa2qTVaaDSsBfHxBPWoQ==", "iter": 300000};</script>
+<script src="../../assets/model-viewer.min.js"></script>
+<script src="../../assets/app.js"></script>
+</body></html>
