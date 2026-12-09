@@ -224,15 +224,59 @@ async function waitStable(file, maxMs = 10 * 60 * 1000) {
   return false;
 }
 
+// ---------- shrinking big models (simplify.js, in its own process with enough memory) ----------
+const SHRINK = { glb: 40e6, usdz: 70e6 };  // bytes: GLB as published, USDZ after the double-sided copy
+function shrinkFiles(glbPath, usdzPath) {
+  return new Promise((resolve, reject) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'd3dshrink-'));
+    const og = path.join(tmp, 'out.glb'), ou = path.join(tmp, 'out.usdz');
+    const p = spawn(process.execPath, ['--max-old-space-size=8192', path.join(HERE, 'simplify.js'),
+      glbPath, usdzPath, og, ou, String(SHRINK.glb), String(SHRINK.usdz)], { windowsHide: true });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    const timer = setTimeout(() => p.kill(), 30 * 60 * 1000);
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', async (code) => {
+      clearTimeout(timer);
+      try {
+        if (code !== 0) {
+          const lines = err.trim().split('\n');
+          const msg = lines.find((l) => /Error|heap/i.test(l)) || lines[0] || `종료 코드 ${code}`;
+          throw new Error(/heap out of memory/i.test(err) ? '메모리가 부족합니다' : msg.trim().slice(0, 300));
+        }
+        const { report } = JSON.parse(out.trim().split('\n').pop());
+        if (report.glb && !report.glb.skipped) await fsp.copyFile(og, glbPath);
+        if (report.usdz && !report.usdz.skipped) await fsp.copyFile(ou, usdzPath);
+        resolve(report);
+      } catch (e) { reject(e); }
+      finally { fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
+    });
+  });
+}
+
 async function doPublish(cfg, req, job) {
   setStep(job, '내보낸 파일 확인 중');
   const staged = req.staged || { glb: req.glb, usdz: req.usdz };
   const glbPath = path.join(cfg.driveRoot, staged.glb), usdzPath = path.join(cfg.driveRoot, staged.usdz);
   if (!(await waitStable(glbPath)) || !(await waitStable(usdzPath))) throw new Error('내보낸 GLB/USDZ 파일을 찾지 못했습니다');
+  // big assemblies: reduce triangles so the files fit GitHub and open on phones (USDZ budget counts
+  // the mirrored copy of open surfaces added below)
+  if ((await fsp.stat(glbPath)).size > SHRINK.glb || (await fsp.stat(usdzPath)).size > SHRINK.usdz / 2) {
+    setStep(job, '형상 줄이는 중 (큰 모델은 몇 분 걸립니다)');
+    try {
+      const r = await shrinkFiles(glbPath, usdzPath);
+      if (r.glb || r.usdz) {
+        job.shrunk = r;
+        const mb = (n) => (n / 1048576).toFixed(0) + 'MB';
+        log('형상 줄임:', r.glb ? `GLB ${mb(r.glb.from)}→${mb(r.glb.to)} (오차 ${r.glb.errMm}mm)` : '', r.usdz ? `USDZ ${mb(r.usdz.from)}→${mb(r.usdz.to)} (오차 ${r.usdz.errMm}mm)` : '');
+      }
+    } catch (e) { log('형상 줄이기 실패:', e.message); }
+  }
   const MAX = 90 * 1024 * 1024;  // GitHub refuses larger files; phones struggle long before this
   for (const [n, f] of [['GLB', glbPath], ['USDZ', usdzPath]]) {
     const size = (await fsp.stat(f)).size;
-    if (size > MAX) throw new Error(`${n} 파일이 ${(size / 1048576).toFixed(0)}MB로 너무 큽니다. 애드인의 메시 품질을 '가벼움'으로 다시 게시해 주세요`);
+    if (size > MAX) throw new Error(`${n} 파일이 ${(size / 1048576).toFixed(0)}MB로 너무 큽니다. 자동으로 줄이지 못했습니다. 보여 줄 부품만 남기고 다시 게시해 주세요`);
   }
   let glb = await fsp.readFile(glbPath), usdz = await fsp.readFile(usdzPath);
   // zero-thickness surfaces: visible from both sides (iPhone AR draws only the front of each triangle)
@@ -305,7 +349,8 @@ async function doPublish(cfg, req, job) {
     updated: now(), thumb: !!png, files: placed.length ? placed : (ls.files || []) });
   await writeState(cfg, st);
   return { project: req.project, model: req.name, new_project: created, url: `${cfg.siteBase}p/${p.slug}/`,
-    password: p.password, model_slug: ls.slug, project_slug: p.slug, saved: placed.map((f) => path.relative(cfg.driveRoot, f)) };
+    password: p.password, model_slug: ls.slug, project_slug: p.slug, saved: placed.map((f) => path.relative(cfg.driveRoot, f)),
+    ...(job && job.shrunk ? { shrunk: job.shrunk } : {}) };
 }
 
 async function doPassword(cfg, req, job) {

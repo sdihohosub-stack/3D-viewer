@@ -32,6 +32,12 @@ SolidCraft 애드인 "3D/AR 뷰어 게시"에서 보낸 요청을 받아, 모델
    - 프로젝트별 링크·비밀번호·썸네일, 링크 복사, 이름 수정, 비밀번호 변경, 게시 진행 상황(모래시계)
    - 이 PC에서만 열립니다.
 
+큰 모델 자동 축소
+   - GLB가 40MB를 넘거나 USDZ가 너무 크면, 게시 전에 형상(삼각형 수)을 자동으로 줄입니다.
+     관리 화면에 '형상 줄이는 중'으로 보이고, 큰 조립품은 몇 분 걸립니다. 결과는 helper.log에 남습니다.
+   - simplify.js와 vendor 폴더(meshoptimizer, MIT 라이선스)가 helper.js와 같은 폴더에 있어야 합니다.
+   - 작업 중 메모리를 몇 GB 쓸 수 있습니다.
+
 4. 확인과 문제 해결
    - 기록: 이 폴더의 helper.log
    - 끄기: stop-helper.bat / 다시 켜기: start-helper.vbs 더블클릭 (자동 시작 해제: 시작프로그램 폴더의 "Daily 3D Helper.vbs" 삭제)
