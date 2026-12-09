@@ -246,6 +246,8 @@ async function doPublish(cfg, req, job) {
       log(`양면 처리한 서페이스 ${u.fixed.length}개: ${u.fixed.slice(0, 8).join(', ')}${u.fixed.length > 8 ? ' …' : ''}`);
     } else if (u.skipped) log('USDZ 양면 처리 건너뜀:', u.skipped);
   } catch (e) { log('양면 처리 실패(원본으로 게시):', e.message); }
+  // the cloud job may already have created this project: take its link/password instead of a new one
+  await mergeRemoteProjects(cfg, await head(cfg)).catch((e) => log('프로젝트 목록 병합 실패:', e.message));
   const st = await readState(cfg);
   st.projects = st.projects || {}; st.local = st.local || {};
   let created = false;
@@ -372,24 +374,73 @@ function adminFile(st) {
   const key = crypto.pbkdf2Sync(norm(st.admin.password), salt, ITER, 32, 'sha256');
   return Buffer.concat([salt, enc(key, Buffer.from(JSON.stringify({ v: 1, updated: now(), projects }), 'utf8'))]);
 }
+// Projects the cloud daily job created exist only in the published admin/admin.enc (the cloud job cannot
+// write the state file on Google Drive). Copy any project missing here into the state file, so the
+// dashboard shows it and the next admin.enc upload does not drop it. Matched by slug (renames keep it).
+async function mergeRemoteProjects(cfg, base) {
+  let st = await readState(cfg);
+  if (!st.admin) return 0;
+  const files = await treeList(cfg, base.tree);
+  const sha = files.get('admin/admin.enc');
+  if (!sha) return 0;
+  const raw = await blob(cfg, sha);
+  let data;
+  try {
+    const key = crypto.pbkdf2Sync(norm(st.admin.password), raw.subarray(0, 16), ITER, 32, 'sha256');
+    data = JSON.parse(dec(key, raw.subarray(16)).toString('utf8'));
+  } catch (_) { log('관리자 목록을 열지 못해 병합을 건너뜁니다(관리자 비밀번호 불일치)'); return 0; }
+  const have = new Set(Object.values(st.projects || {}).map((p) => p.slug));
+  const add = {};
+  for (const r of data.projects || []) {
+    if (have.has(r.slug)) continue;
+    if (st.projects && st.projects[r.name]) { log('같은 이름의 다른 프로젝트가 있어 병합하지 않음:', r.name); continue; }
+    const isha = files.get(`p/${r.slug}/index.html`);
+    if (!isha) continue;
+    const m = (await blob(cfg, isha)).toString('utf8').match(/"salt"\s*:\s*"([^"]+)"/);
+    if (!m) continue;
+    const p = { slug: r.slug, password: r.password, salt: m[1] };
+    if (keyFor(p).toString('base64') !== r.key) { log('키가 맞지 않아 병합하지 않음:', r.name); continue; }
+    add[r.name] = p;
+  }
+  const names = Object.keys(add);
+  if (!names.length) return 0;
+  st = await readState(cfg);  // re-read just before writing
+  st.projects = st.projects || {};
+  for (const n of names) if (!st.projects[n]) st.projects[n] = add[n];
+  await writeState(cfg, st);
+  log('클라우드에서 만든 프로젝트를 목록에 추가:', names.join(', '));
+  refreshCatalogs(cfg).catch(() => {});
+  return names.length;
+}
+
 // Publish admin/admin.enc when projects, passwords or the master password changed.
 async function syncAdmin(cfg, { newPassword: setPw } = {}) {
   let st = await readState(cfg);
-  st.projects = st.projects || {};
-  if (!st.admin || setPw !== undefined) {
-    st.admin = { password: setPw || newAdminPassword(), salt: crypto.randomBytes(16).toString('base64') };
+  if (st.admin && setPw === undefined && Date.now() - lastMerge > 10 * 60 * 1000) {
+    lastMerge = Date.now();
+    await mergeRemoteProjects(cfg, await head(cfg));
+    st = await readState(cfg);
   }
-  const digest = adminDigest(st);
-  if (st.admin.digest === digest) return false;
-  const data = adminFile(st);
+  st.projects = st.projects || {};
+  const fresh = !st.admin || setPw !== undefined;
+  const newAdmin = fresh ? { password: setPw || newAdminPassword(), salt: crypto.randomBytes(16).toString('base64') } : null;
+  if (!fresh && st.admin.digest === adminDigest(st)) return false;
+  let admin, digest, count;
   await withFreshHead(cfg, async (base) => {
-    await commit(cfg, base, [{ path: 'admin/admin.enc', data }], '3D 뷰어: 관리자 목록 갱신');
+    // never drop a project that is in the published list but not (yet) in the state file
+    if (st.admin) await mergeRemoteProjects(cfg, base);
+    const cur = await readState(cfg);
+    cur.projects = cur.projects || {};
+    admin = newAdmin || cur.admin;
+    const s2 = { ...cur, admin };
+    digest = adminDigest(s2);
+    count = Object.keys(cur.projects).length;
+    await commit(cfg, base, [{ path: 'admin/admin.enc', data: adminFile(s2) }], '3D 뷰어: 관리자 목록 갱신');
   });
-  const admin = { ...st.admin, digest };
   st = await readState(cfg);  // re-read: keep anything written meanwhile
-  st.admin = admin;
+  st.admin = { ...admin, digest };
   await writeState(cfg, st);
-  log('관리자 페이지 갱신:', Object.keys(st.projects || {}).length, '개 프로젝트');
+  log('관리자 페이지 갱신:', count, '개 프로젝트');
   return true;
 }
 
@@ -522,6 +573,7 @@ function recentJobs(n = 20) {
 
 let busy = false;
 let lastAdminCheck = 0;
+let lastMerge = 0;  // last check of admin.enc for projects the cloud job created
 
 // ---------- local dashboard: http://127.0.0.1:47391/ (this PC only) ----------
 const PORT = 47391;
@@ -549,7 +601,7 @@ async function handle(ctx, q, r) {
     return send(r, 200, html, 'text/html; charset=utf-8');
   }
   if (q.method === 'GET' && url.pathname === '/api/state') {
-    if (url.searchParams.get('refresh')) refreshCatalogs(cfg, true).catch(() => {});
+    if (url.searchParams.get('refresh')) { lastMerge = 0; lastAdminCheck = 0; refreshCatalogs(cfg, true).catch(() => {}); }
     return send(r, 200, await dashboardState(cfg));
   }
   let m;

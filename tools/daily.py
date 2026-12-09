@@ -22,6 +22,66 @@ def load_search(path):
     return d['files']
 
 
+def recover(state, files, site):
+    """The cloud job cannot write the state file on Google Drive, so the copy it reads can lag behind
+    what is already published. Rebuild the missing pieces from the site itself before planning:
+    projects from admin/admin.enc (master password in state['admin']), model slugs from each catalog.
+    Without this, a lagging state would give published projects a new link and password."""
+    import base64, hashlib, re
+    sys.path.insert(0, HERE)
+    from build_site import norm, key_for, ITER
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    a = state.get('admin')
+    path = os.path.join(site, 'admin', 'admin.enc')
+    if not a or not os.path.exists(path):
+        return {}
+    raw = open(path, 'rb').read()
+    try:
+        key = hashlib.pbkdf2_hmac('sha256', norm(a['password']).encode(), raw[:16], ITER, 32)
+        listed = json.loads(AESGCM(key).decrypt(raw[16:28], raw[28:], None))['projects']
+    except Exception as e:
+        return {'error': f'admin.enc: {e}'}
+    have = {p['slug'] for p in state['projects'].values()}
+    known = {m['slug'] for m in state['models'].values() if m.get('slug')} | \
+            {m.get('slug') for m in state.get('local', {}).values()}
+    rep = {'projects': [], 'models': 0}
+    for r in listed:
+        pdir = os.path.join(site, 'p', r['slug'])
+        if not os.path.exists(os.path.join(pdir, 'catalog.enc')):
+            continue
+        if r['slug'] not in have:
+            if r['name'] in state['projects']:
+                continue  # same name, different link: keep what the state file says
+            m = re.search(r'"salt"\s*:\s*"([^"]+)"', open(os.path.join(pdir, 'index.html'), encoding='utf-8').read())
+            p = dict(slug=r['slug'], password=r['password'], salt=m.group(1)) if m else None
+            if not p or base64.b64encode(key_for(p)).decode() != r['key']:
+                continue
+            state['projects'][r['name']] = p
+            rep['projects'].append(r['name'])
+        name = next(n for n, p in state['projects'].items() if p['slug'] == r['slug'])
+        c = open(os.path.join(pdir, 'catalog.enc'), 'rb').read()
+        cat = json.loads(AESGCM(key_for(state['projects'][name])).decrypt(c[:12], c[12:], None))
+        cand = [f for f in files if f['project'] == name]
+        for m in cat['models']:
+            if m['slug'] in known:
+                continue
+            hits = [f for f in cand if (f['sub'] or '') == m['group'] and m['title'] in (
+                f['title'].rsplit('.', 1)[0], f"{f['title'].rsplit('.', 1)[0]} ({f['ext'].upper()})")]
+            if len(hits) != 1 or (state['models'].get(hits[0]['id']) or {}).get('slug'):
+                continue
+            if not all(os.path.exists(os.path.join(pdir, 'm', f"{m['slug']}.{k}.enc")) for k in ('glb', 'usdz', 'png')):
+                continue
+            f = hits[0]
+            # same day as published → treat as unchanged; otherwise convert again
+            mod = f['modified'] if f['modified'][:10] == str(m.get('updated', ''))[:10] else m.get('updated')
+            old = state['models'].get(f['id'], {})
+            old.pop('too_big', None)
+            state['models'][f['id']] = dict(old, slug=m['slug'], project=name, modified=mod,
+                                            meta={'size_mm': m['size_mm']})
+            rep['models'] += 1
+    return rep
+
+
 def plan(search_path, state_path, work):
     os.makedirs(work, exist_ok=True)
     fs = load_search(search_path)
@@ -48,6 +108,8 @@ def plan(search_path, state_path, work):
         out.append(dict(id=f['id'], title=f['title'], ext=ext, size=int(f.get('fileSize', 0)),
                         project=p[0], sub='/'.join(p[1:]), modified=f['modifiedTime']))
     json.dump(out, open(os.path.join(work, 'drive_files.json'), 'w'), ensure_ascii=False, indent=1)
+    state.setdefault('local', {})
+    recovered = recover(state, out, os.path.dirname(HERE))
     need, big = [], []
     for f in out:
         ms = state['models'].get(f['id'])
@@ -63,7 +125,8 @@ def plan(search_path, state_path, work):
         else:
             need.append(item)
     json.dump(state, open(state_path, 'w'), ensure_ascii=False, indent=1)
-    print(json.dumps({'download': need, 'too_big_new': big}, ensure_ascii=False, indent=1))
+    print(json.dumps({'download': need, 'too_big_new': big, 'recovered_from_site': recovered},
+                     ensure_ascii=False, indent=1))
 
 
 def build(state_path, work, site):
