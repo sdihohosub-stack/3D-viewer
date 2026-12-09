@@ -337,7 +337,8 @@ async function writeInfo(cfg, last) {
   for (const [name, p] of Object.entries(st.projects || {})) {
     const cloud = Object.values(st.models || {}).filter((m) => m.project === name && m.meta).length;
     const local = Object.values(st.local || {}).filter((m) => m.project === name).length;
-    info.projects[name] = { url: `${cfg.siteBase}p/${p.slug}/`, password: p.password, models: cloud + local };
+    const c = catalogs.get(p.slug);  // the published list is the truth; the state file can lag behind
+    info.projects[name] = { url: `${cfg.siteBase}p/${p.slug}/`, password: p.password, models: c ? c.models.length : cloud + local };
   }
   let prev = {};
   try { prev = JSON.parse(await fsp.readFile(path.join(cfg.work, 'info.json'), 'utf8')); } catch (_) {}
@@ -409,7 +410,8 @@ async function mergeRemoteProjects(cfg, base) {
   for (const n of names) if (!st.projects[n]) st.projects[n] = add[n];
   await writeState(cfg, st);
   log('클라우드에서 만든 프로젝트를 목록에 추가:', names.join(', '));
-  refreshCatalogs(cfg).catch(() => {});
+  // info.json feeds the SolidCraft panel
+  writeInfo(cfg).then(() => refreshCatalogs(cfg)).then(() => writeInfo(cfg)).catch(() => {});
   return names.length;
 }
 
@@ -601,7 +603,10 @@ async function handle(ctx, q, r) {
     return send(r, 200, html, 'text/html; charset=utf-8');
   }
   if (q.method === 'GET' && url.pathname === '/api/state') {
-    if (url.searchParams.get('refresh')) { lastMerge = 0; lastAdminCheck = 0; refreshCatalogs(cfg, true).catch(() => {}); }
+    if (url.searchParams.get('refresh')) {
+      lastMerge = 0; lastAdminCheck = 0;
+      refreshCatalogs(cfg, true).then(() => writeInfo(cfg)).catch(() => {});
+    }
     return send(r, 200, await dashboardState(cfg));
   }
   let m;
@@ -752,6 +757,6 @@ async function setup() {
   setInterval(() => tick(cfg), 5000);
   setInterval(() => writeInfo(cfg).catch(() => {}), 6 * 60 * 60 * 1000);
   setInterval(() => refreshCatalogs(cfg).catch(() => {}), 10 * 60 * 1000);
-  refreshCatalogs(cfg).catch(() => {});
+  refreshCatalogs(cfg).then(() => writeInfo(cfg)).catch(() => {});
   tick(cfg);
 })().catch((e) => { log('시작 실패:', e.message); process.exit(1); });
