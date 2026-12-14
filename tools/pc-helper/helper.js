@@ -387,9 +387,12 @@ async function writeInfo(cfg, last) {
   }
   let prev = {};
   try { prev = JSON.parse(await fsp.readFile(path.join(cfg.work, 'info.json'), 'utf8')); } catch (_) {}
-  info.last = last || prev.last || null;
-  info.jobs = recentJobs(10).map((j) => ({ id: j.id, type: j.type, project: j.project, name: j.name, status: j.status, step: j.step,
-    queued: j.queued, finished: j.finished || null, error: j.error || null }));
+  const pl = prev.last || null;
+  info.last = last && (!pl || String(last.time) >= String(pl.time)) ? last : pl;
+  const own = recentJobs(10).map((j) => ({ id: j.id, type: j.type, project: j.project, name: j.name, status: j.status, step: j.step,
+    queued: j.queued, finished: j.finished || null, error: j.error || null, host: HOST }));
+  const others = (prev.jobs || []).filter((j) => j.host && j.host !== HOST && !own.some((o) => o.id === j.id));
+  info.jobs = own.concat(others).sort((a, b) => String(b.queued).localeCompare(String(a.queued))).slice(0, 10);
   info.dashboard = 'http://127.0.0.1:47391/';
   for (const [n, p] of Object.entries(info.projects)) if (prev.projects && prev.projects[n]) p.updated = prev.projects[n].updated;
   if (last && last.project && info.projects[last.project] && last.ok) info.projects[last.project].updated = last.time;
@@ -622,6 +625,55 @@ let busy = false;
 let lastAdminCheck = 0;
 let lastMerge = 0;  // last check of admin.enc for projects the cloud job created
 
+// ---------- several PCs (desktop + laptop) share one Drive folder ----------
+// Each helper writes a heartbeat to _3d_viewer/helpers/<pc>.json. A request is handled by the PC
+// where it was made: the dashboard tags its requests with the PC name, and a SolidCraft request
+// is taken by the helper that saw it within 30 s of its time (the other PC sees it only after
+// Drive has synced it). With no other helper alive, or a request left over 10 minutes, any takes it.
+const HOST = os.hostname();
+const firstSeen = new Map();
+let lastBeat = 0;
+async function heartbeat(cfg) {
+  if (Date.now() - lastBeat < 60 * 1000) return;
+  lastBeat = Date.now();
+  const dir = path.join(cfg.work, 'helpers');
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, `${HOST.replace(/[^\w.-]/g, '_')}.json`), JSON.stringify({ host: HOST, seen: now() }), 'utf8');
+}
+async function peerAlive(cfg) {
+  try {
+    for (const n of await fsp.readdir(path.join(cfg.work, 'helpers'))) {
+      if (!n.endsWith('.json')) continue;
+      const h = JSON.parse(await fsp.readFile(path.join(cfg.work, 'helpers', n), 'utf8'));
+      if (h.host !== HOST && Date.now() - Date.parse(h.seen) < 3 * 60 * 1000) return h.host;
+    }
+  } catch (_) {}
+  return null;
+}
+function requestTime(req, fileMs) {
+  const v = Number(req.clock || (/^\d+$/.test(String(req.id)) ? req.id : NaN));
+  if (v > 1e12) return v;
+  if (v > 1e9) return v * 1000;
+  return fileMs;
+}
+function noteSeen(names) {
+  const t = Date.now();
+  for (const n of names) if (!firstSeen.has(n)) firstSeen.set(n, t);
+  for (const n of [...firstSeen.keys()]) if (!names.includes(n)) firstSeen.delete(n);
+}
+async function isMine(cfg, n, req, peer) {
+  if (req.host) return req.host === HOST;
+  if (!peer) return true;
+  let fileMs = Date.now();
+  try { fileMs = (await fsp.stat(path.join(cfg.reqDir, n))).mtimeMs; } catch (_) {}
+  const t = requestTime(req, fileMs);
+  if ((firstSeen.get(n) || Date.now()) - t <= 30 * 1000) return true;
+  return Date.now() - t > 10 * 60 * 1000;
+}
+async function scan(cfg) {
+  try { noteSeen((await fsp.readdir(cfg.reqDir)).filter((n) => n.endsWith('.json'))); } catch (_) {}
+}
+
 // ---------- local dashboard: http://127.0.0.1:47391/ (this PC only) ----------
 const PORT = 47391;
 const PAGE_TOKEN = crypto.randomBytes(16).toString('hex');
@@ -668,8 +720,8 @@ async function handle(ctx, q, r) {
     if (!st.projects || !st.projects[project]) return send(r, 400, { error: '프로젝트가 없습니다' });
     const id = 'w' + Date.now();
     const req = url.pathname === '/api/rename'
-      ? { type: 'rename', id, from: b.from, to: cleanName(b.to) }
-      : { type: 'password', id, project, password: b.password || '' };
+      ? { type: 'rename', id, host: HOST, from: b.from, to: cleanName(b.to) }
+      : { type: 'password', id, host: HOST, project, password: b.password || '' };
     if (req.type === 'password' && req.password && norm(req.password).length < 8) return send(r, 400, { error: '영문·숫자 8자 이상' });
     await fsp.writeFile(path.join(cfg.reqDir, `${id}-${req.type}.json`), JSON.stringify(req, null, 1), 'utf8');
     jobFor(`${id}-${req.type}.json`, req);
@@ -698,15 +750,23 @@ async function tick(cfg) {
   if (busy) return; busy = true;
   try {
     let names = [];
+    await heartbeat(cfg).catch(() => {});
     try { names = (await fsp.readdir(cfg.reqDir)).filter((n) => n.endsWith('.json')).sort(); } catch (_) { return; }
+    noteSeen(names);
+    const peer = names.length ? await peerAlive(cfg) : null;
+    const mine = [];
     for (const n of names) {
-      try { jobFor(n, JSON.parse(await fsp.readFile(path.join(cfg.reqDir, n), 'utf8'))); } catch (_) {}
+      try {
+        const req = JSON.parse(await fsp.readFile(path.join(cfg.reqDir, n), 'utf8'));
+        if (await isMine(cfg, n, req, peer)) { jobFor(n, req); mine.push(n); }
+      } catch (_) {}
     }
+    names = mine;
     for (const n of names) {
       const fp = path.join(cfg.reqDir, n);
       let req;
-      try { req = JSON.parse(await fsp.readFile(fp, 'utf8')); } catch (_) { continue; }
-      log('요청 처리:', n);
+      try { req = JSON.parse(await fsp.readFile(fp, 'utf8')); } catch (_) { continue; }  // taken by the other PC
+      log('요청 처리:', n, peer ? `(다른 PC ${peer}도 켜져 있음)` : '');
       const job = jobFor(n, req);
       job.status = 'processing'; job.started = now(); setStep(job, '시작');
       await writeInfo(cfg).catch(() => {});
@@ -796,10 +856,11 @@ async function setup() {
   ctx.cfg = cfg;
   if (!cfg.token) throw new Error('config.json에 GitHub 토큰이 없습니다. setup.bat을 실행해 주세요.');
   await fsp.mkdir(cfg.reqDir, { recursive: true });
-  log('도우미 시작:', cfg.driveRoot, '· 대시보드 http://127.0.0.1:' + PORT + '/');
+  log('도우미 시작:', HOST, cfg.driveRoot, '· 대시보드 http://127.0.0.1:' + PORT + '/');
   await writeInfo(cfg).catch((e) => log('info.json 쓰기 실패:', e.message));
   if (process.argv.includes('--once')) { await tick(cfg); process.exit(0); }
   setInterval(() => tick(cfg), 5000);
+  setInterval(() => scan(cfg), 2000);
   setInterval(() => writeInfo(cfg).catch(() => {}), 6 * 60 * 60 * 1000);
   setInterval(() => refreshCatalogs(cfg).catch(() => {}), 10 * 60 * 1000);
   refreshCatalogs(cfg).then(() => writeInfo(cfg)).catch(() => {});
