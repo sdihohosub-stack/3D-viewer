@@ -284,10 +284,11 @@ async function doPublish(cfg, req, job) {
     const g = glbDoubleSided(glb);
     if (g.changed) { glb = g.buf; await fsp.writeFile(glbPath, glb); }
     const u = usdzBothSides(usdz);
-    if (u.fixed.length) {
+    if (u.fixed.length || (u.bound && u.bound.length)) {
       usdz = u.buf; await fsp.writeFile(usdzPath, usdz);
       job.surfaces = u.fixed;
-      log(`양면 처리한 서페이스 ${u.fixed.length}개: ${u.fixed.slice(0, 8).join(', ')}${u.fixed.length > 8 ? ' …' : ''}`);
+      if (u.fixed.length) log(`양면 처리한 서페이스 ${u.fixed.length}개: ${u.fixed.slice(0, 8).join(', ')}${u.fixed.length > 8 ? ' …' : ''}`);
+      if (u.bound.length) log(`재질 없는 바디에 기본 재질 ${u.bound.length}개: ${u.bound.slice(0, 8).join(', ')}${u.bound.length > 8 ? ' …' : ''}`);
     } else if (u.skipped) log('USDZ 양면 처리 건너뜀:', u.skipped);
   } catch (e) { log('양면 처리 실패(원본으로 게시):', e.message); }
   // the cloud job may already have created this project: take its link/password instead of a new one

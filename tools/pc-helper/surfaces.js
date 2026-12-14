@@ -211,15 +211,70 @@ function mirrorUsda(text) {
   return { text: out, fixed };
 }
 
-// → { buf, fixed: [mesh names], skipped?: reason }
+
+// ---------- meshes without any look ----------
+// SolidCraft writes no material and no display colour for a body that keeps the default look.
+// AR Quick Look draws such a mesh in flat magenta ("missing material"), so it gets a
+// UsdPreviewSurface in SolidCraft's default body grey. A mesh that has a material or a display
+// colour of its own or from a parent prim is left as it is.
+const DEFAULT_RGB = [0.43415364, 0.49102085, 0.5647115];
+const LOOK_RE = /rel material:binding\s*=|primvars:displayColor\s*=/;
+function bindDefaultMaterials(text) {
+  const root = (/defaultPrim\s*=\s*"([^"]+)"/.exec(text) || [])[1];
+  if (!root) return { text, bound: [] };
+  // every prim: its block and whether it carries a look in its own part (before its first child)
+  const prims = [];
+  const re = /def ([A-Za-z]+) "([^"]*)"/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const open = text.indexOf('{', m.index);
+    const end = open < 0 ? -1 : findBlockEnd(text, open);
+    if (end < 0) break;
+    const body = text.slice(open, end);
+    const child = body.search(/\n\s*def /);
+    prims.push({ type: m[1], name: m[2], start: m.index, open, end, look: LOOK_RE.test(child < 0 ? body : body.slice(0, child)) });
+  }
+  const rootPrim = prims.find((p) => p.name === root && p.end > 0);
+  if (!rootPrim) return { text, bound: [] };
+  const targets = prims.filter((p) => p.type === 'Mesh' && !p.look &&
+    !prims.some((a) => a.look && a.open < p.open && a.end > p.end));
+  if (!targets.length) return { text, bound: [] };
+  const mat = `/${root}/_DefaultLooks/Default`;
+  let out = '', last = 0;
+  for (const p of targets) {
+    let header = text.slice(p.start, p.open);
+    if (/apiSchemas\s*=\s*\[/.test(header)) {
+      if (!header.includes('"MaterialBindingAPI"')) header = header.replace(/(apiSchemas\s*=\s*\[)/, '$1"MaterialBindingAPI", ');
+    } else if (header.includes('(')) {
+      header = header.replace(/\)\s*$/, '    prepend apiSchemas = ["MaterialBindingAPI"]\n)\n');
+    } else {
+      header = header.replace(/\s*$/, ' (\n    prepend apiSchemas = ["MaterialBindingAPI"]\n)\n');
+    }
+    out += text.slice(last, p.start) + header + `{\n            rel material:binding = <${mat}>`;
+    last = p.open + 1;
+  }
+  out += text.slice(last);
+  const scope = `\n    def Scope "_DefaultLooks"\n    {\n        def Material "Default"\n        {\n` +
+    `            token outputs:surface.connect = <${mat}/PreviewSurface.outputs:surface>\n` +
+    `            def Shader "PreviewSurface"\n            {\n                uniform token info:id = "UsdPreviewSurface"\n` +
+    `                color3f inputs:diffuseColor = (${DEFAULT_RGB.join(', ')})\n` +
+    `                float inputs:metallic = 0\n                float inputs:roughness = 0.5\n                token outputs:surface\n            }\n        }\n    }\n`;
+  // the root block starts before every target, so its brace is still at the same place in `out`
+  const ro = rootPrim.open;
+  out = out.slice(0, ro + 1) + scope + out.slice(ro + 1);
+  return { text: out, bound: targets.map((p) => p.name) };
+}
+
+// → { buf, fixed: [mesh names], bound: [mesh names given a default material], skipped?: reason }
 function usdzBothSides(buf) {
   let files;
-  try { files = readZip(buf); } catch (e) { return { buf, fixed: [], skipped: e.message }; }
-  if (!files.length || !/\.usda$/i.test(files[0].name)) return { buf, fixed: [], skipped: '텍스트(usda) 형식이 아님' };
+  try { files = readZip(buf); } catch (e) { return { buf, fixed: [], bound: [], skipped: e.message }; }
+  if (!files.length || !/\.usda$/i.test(files[0].name)) return { buf, fixed: [], bound: [], skipped: '텍스트(usda) 형식이 아님' };
   const r = mirrorUsda(files[0].data.toString('utf8'));
-  if (!r.fixed.length) return { buf, fixed: [] };
-  files[0] = { name: files[0].name, data: Buffer.from(r.text, 'utf8') };
-  return { buf: writeUsdz(files), fixed: r.fixed };
+  const b = bindDefaultMaterials(r.text);
+  if (!r.fixed.length && !b.bound.length) return { buf, fixed: [], bound: [] };
+  files[0] = { name: files[0].name, data: Buffer.from(b.text, 'utf8') };
+  return { buf: writeUsdz(files), fixed: r.fixed, bound: b.bound };
 }
 
 // → { buf, changed: number of materials marked }
@@ -251,4 +306,4 @@ function glbDoubleSided(buf) {
   return { buf: Buffer.concat([head, j, rest]), changed };
 }
 
-module.exports = { usdzBothSides, glbDoubleSided, readZip, writeUsdz, crc32 };
+module.exports = { usdzBothSides, bindDefaultMaterials, glbDoubleSided, readZip, writeUsdz, crc32 };
