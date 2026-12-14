@@ -662,14 +662,64 @@ function noteSeen(names) {
   for (const n of names) if (!firstSeen.has(n)) firstSeen.set(n, t);
   for (const n of [...firstSeen.keys()]) if (!names.includes(n)) firstSeen.delete(n);
 }
+// With another helper alive, a request is claimed on GitHub first: creating refs/claims/<id>
+// succeeds for exactly one PC. The PC that made the request sees it at once and claims it; the
+// other waits 20 s first, so it only takes over when the first PC is busy or its helper is off.
+// A claim left behind for 15 minutes (a helper that stopped mid-job) can be taken over.
+const claimed = new Set();
+const claimChecked = new Map();
+async function claim(cfg, id) {
+  const ref = `refs/claims/${String(id).replace(/[^\w.-]/g, '_')}`;
+  const stamp = await gh(cfg, 'POST', `/repos/${cfg.repo}/git/blobs`, { content: JSON.stringify({ host: HOST, time: now() }), encoding: 'utf-8' });
+  let target = stamp.sha;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await gh(cfg, 'POST', `/repos/${cfg.repo}/git/refs`, { ref, sha: target });
+      return true;
+    } catch (e) {
+      if (/already exists/i.test(e.message)) break;
+      if (attempt || e.status !== 422) throw e;
+      target = (await head(cfg)).sha;  // a ref the server will only point at a commit: no owner note then
+    }
+  }
+  const cur = await gh(cfg, 'GET', `/repos/${cfg.repo}/git/${ref}`);
+  let owner = {};
+  if (cur.object && cur.object.type === 'blob') {
+    try { owner = JSON.parse((await blob(cfg, cur.object.sha)).toString('utf8')); } catch (_) {}
+  } else {
+    owner = { host: '?', time: new Date(Number(String(id)) > 1e9 && Number(String(id)) < 1e10 ? Number(String(id)) * 1000 : Date.now()).toISOString() };
+  }
+  if (owner.host === HOST) return true;
+  if (owner.time && Date.now() - Date.parse(owner.time) > 15 * 60 * 1000) {
+    await gh(cfg, 'PATCH', `/repos/${cfg.repo}/git/${ref}`, { sha: target, force: true });
+    log('멈춘 처리를 이어받음:', id, '(이전:', owner.host, ')');
+    return true;
+  }
+  return false;
+}
+async function releaseClaim(cfg, id) {
+  if (!claimed.delete(String(id))) return;
+  const ref = `refs/claims/${String(id).replace(/[^\w.-]/g, '_')}`;
+  await gh(cfg, 'DELETE', `/repos/${cfg.repo}/git/${ref}`).catch(() => {});
+}
+// → true (take it now), false (not this PC's, or try again later)
 async function isMine(cfg, n, req, peer) {
   if (req.host) return req.host === HOST;
+  const id = String(req.id || n);
+  if (claimed.has(id)) return true;
   if (!peer) return true;
   let fileMs = Date.now();
   try { fileMs = (await fsp.stat(path.join(cfg.reqDir, n))).mtimeMs; } catch (_) {}
   const t = requestTime(req, fileMs);
-  if ((firstSeen.get(n) || Date.now()) - t <= 30 * 1000) return true;
-  return Date.now() - t > 10 * 60 * 1000;
+  const seen = firstSeen.get(n) || Date.now();
+  if (seen - t > 5 * 1000 && Date.now() - seen < 20 * 1000) return false;  // probably made on the other PC
+  const lastTry = claimChecked.get(id) || 0;
+  if (Date.now() - lastTry < 2 * 60 * 1000 && lastTry) return false;
+  claimChecked.set(id, Date.now());
+  try {
+    if (await claim(cfg, id)) { claimed.add(id); return true; }
+  } catch (e) { log('요청 확보 실패(다음에 다시 시도):', e.message); claimChecked.delete(id); }
+  return false;
 }
 async function scan(cfg) {
   try { noteSeen((await fsp.readdir(cfg.reqDir)).filter((n) => n.endsWith('.json'))); } catch (_) {}
@@ -789,6 +839,7 @@ async function tick(cfg) {
       await fsp.mkdir(cfg.doneDir, { recursive: true });
       await fsp.writeFile(path.join(cfg.doneDir, n), JSON.stringify({ ...req, result: last }, null, 1), 'utf8');
       await fsp.rm(fp, { force: true });
+      await releaseClaim(cfg, req.id || n);
       await writeInfo(cfg, last);
     }
     if (Date.now() - lastAdminCheck > 60 * 1000 || names.length) {
