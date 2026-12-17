@@ -202,10 +202,11 @@
       }
       return null;
     };
-    const capColor = (c) => {  // flat, toward the accent orange, but each part keeps a trace of its own colour
-      const o = [0.78, 0.12, 0.03], k = 0.7;  // linear #e5612e-ish
-      return [c.r * (1 - k) + o[0] * k, c.g * (1 - k) + o[1] * k, c.b * (1 - k) + o[2] * k];
-    };
+    // one flat colour per part, so each cut face can be told apart; after the list, spread hues by the golden angle
+    const PALETTE = ['#e8590c', '#1c7ed6', '#2f9e44', '#c2255c', '#f59f00', '#7048e8', '#0ca678', '#d6336c',
+      '#1098ad', '#e67700', '#5c940d', '#ae3ec9'];
+    const capStyle = (i) => i < PALETTE.length ? PALETTE[i]
+      : `hsl(${Math.round((i * 137.508) % 360)}, ${i % 2 ? 70 : 60}%, ${i % 3 ? 48 : 40}%)`;
     let shadow = null;  // the baked floor shadow shows the whole model: hide it while cutting
 
     function build() {  // collect meshes of the loaded model and add one back-face "cap" per mesh
@@ -237,21 +238,20 @@
         plane.normal.copy(local.n).transformDirection(root.matrixWorld);
         plane.constant = -plane.normal.dot(p.copy(local.p).applyMatrix4(root.matrixWorld));
       };
-      const mats = new Map(), caps = [];
-      for (const m of meshes) {
+      const mats = new Map(), caps = [], capMatsAll = [];
+      meshes.forEach((m, idx) => {
         const list = Array.isArray(m.material) ? m.material : [m.material];
         const capMats = list.map((mat) => {
-          if (!mats.has(mat)) {
-            const cap = mat.clone();
-            cap.map = cap.normalMap = cap.roughnessMap = cap.metalnessMap = cap.aoMap = cap.emissiveMap = null;
-            cap.color && cap.color.setRGB(0, 0, 0);
-            if (cap.emissive) cap.emissive.setRGB(...capColor(mat.color || { r: 0.8, g: 0.8, b: 0.8 }));
-            cap.metalness = 0; cap.roughness = 1; cap.envMapIntensity = 0;
-            cap.transparent = false; cap.opacity = 1; cap.side = 1;  // BackSide
-            cap.clippingPlanes = [plane];
-            mats.set(mat, { cap, side: mat.side });
-          }
-          return mats.get(mat).cap;
+          if (!mats.has(mat)) mats.set(mat, { side: mat.side });
+          const cap = mat.clone();  // one per part: parts that share a material still get their own colour
+          cap.map = cap.normalMap = cap.roughnessMap = cap.metalnessMap = cap.aoMap = cap.emissiveMap = null;
+          cap.color && cap.color.setRGB(0, 0, 0);
+          if (cap.emissive) cap.emissive.setStyle(capStyle(idx));
+          cap.metalness = 0; cap.roughness = 1; cap.envMapIntensity = 0;
+          cap.transparent = false; cap.opacity = 1; cap.side = 1;  // BackSide
+          cap.clippingPlanes = [plane];
+          capMatsAll.push(cap);
+          return cap;
         });
         const c = m.clone(false);
         c.material = Array.isArray(m.material) ? capMats : capMats[0];
@@ -262,15 +262,16 @@
         const prev = m.onBeforeRender;
         m.userData.ddPrev = prev;
         m.onBeforeRender = function (...args) { toWorld(); return prev.apply(this, args); };
-      }
-      return { sc, three: r.threeRenderer, root, meshes, caps, mats, plane, local, lo, hi, toWorld };
+      });
+      return { sc, three: r.threeRenderer, root, meshes, caps, mats, capMatsAll, plane, local, lo, hi, toWorld };
     }
 
     function teardown() {
       if (!rig) return;
       for (const c of rig.caps) c.removeFromParent();
       for (const m of rig.meshes) if (m.userData.ddPrev) { m.onBeforeRender = m.userData.ddPrev; delete m.userData.ddPrev; }
-      for (const [mat, v] of rig.mats) { mat.clippingPlanes = null; mat.side = v.side; mat.needsUpdate = true; v.cap.dispose(); }
+      for (const [mat, v] of rig.mats) { mat.clippingPlanes = null; mat.side = v.side; mat.needsUpdate = true; }
+      for (const cap of rig.capMatsAll) cap.dispose();
       rig.sc.queueRender();
       rig = null;
       if (shadow !== null) { mv.shadowIntensity = shadow; shadow = null; }
