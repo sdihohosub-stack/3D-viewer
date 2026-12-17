@@ -87,8 +87,7 @@
     $('project').textContent = catalog.project;
     document.title = catalog.project + ' · 3D 뷰어';
     renderList();
-    // 단면 보기: shown on the test project first (or with ?section in the address) until it is approved
-    if (catalog.project === 'test' || /[?&]section\b/.test(location.search)) section.init();
+    section.init();
     const want = (location.hash || '').replace('#m-', '');
     const first = catalog.models.find((m) => m.slug === want) || catalog.models[0];
     if (first) select(first);
