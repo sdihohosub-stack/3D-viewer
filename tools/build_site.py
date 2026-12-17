@@ -118,9 +118,7 @@ def main(files_json, out_dir, state_json, site):
                 ms['meta'] = meta
             else:
                 meta = ms['meta']
-            stale = f['_fresh'] and (ms.get('modified') != f['modified'] or not all(
-                os.path.exists(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc")) for k in targets))
-            if stale:
+            if f['_fresh']:  # converted in this run (new, changed, or converted again): publish it
                 for k, fn in targets.items():
                     data = open(os.path.join(src, fn), 'rb').read()
                     open(os.path.join(pdir, 'm', f"{ms['slug']}.{k}.enc"), 'wb').write(enc(key, data))

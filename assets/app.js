@@ -203,8 +203,8 @@
       return null;
     };
     // one flat colour per part, so each cut face can be told apart; after the list, spread hues by the golden angle
-    const PALETTE = ['#e8590c', '#1c7ed6', '#2f9e44', '#c2255c', '#f59f00', '#7048e8', '#0ca678', '#d6336c',
-      '#1098ad', '#e67700', '#5c940d', '#ae3ec9'];
+    const PALETTE = ['#e8590c', '#1971c2', '#2f9e44', '#c92a2a', '#fab005', '#7048e8', '#15aabf', '#e64980',
+      '#82c91e', '#8d5524'];
     const capStyle = (i) => i < PALETTE.length ? PALETTE[i]
       : `hsl(${Math.round((i * 137.508) % 360)}, ${i % 2 ? 70 : 60}%, ${i % 3 ? 48 : 40}%)`;
     let shadow = null;  // the baked floor shadow shows the whole model: hide it while cutting
@@ -239,7 +239,16 @@
         plane.constant = -plane.normal.dot(p.copy(local.p).applyMatrix4(root.matrixWorld));
       };
       const mats = new Map(), caps = [], capMatsAll = [];
-      meshes.forEach((m, idx) => {
+      // convert.py names nodes "P0007_1" (part 7, 2nd material): pieces of one part share a colour.
+      // Other files (PC helper, SolidCraft) have one mesh per body, so each mesh is its own part.
+      const partOf = new Map();
+      const partIndex = (m) => {
+        const k = (/^P(\d+)_\d+$/.exec(m.name) || [])[1] || m.uuid;
+        if (!partOf.has(k)) partOf.set(k, partOf.size);
+        return partOf.get(k);
+      };
+      meshes.forEach((m) => {
+        const idx = partIndex(m);
         const list = Array.isArray(m.material) ? m.material : [m.material];
         const capMats = list.map((mat) => {
           if (!mats.has(mat)) mats.set(mat, { side: mat.side });
