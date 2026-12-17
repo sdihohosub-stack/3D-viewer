@@ -65,3 +65,14 @@ nav .sp{flex:1}
   nav button{padding:0 12px;font-size:14px}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+/* section view */
+#secbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 16px;border-top:1px solid var(--line);background:var(--panel)}
+#secbar[hidden]{display:none}
+#secbar .seg{display:flex;gap:0}
+#secbar .seg button{border-radius:0;margin-left:-1px}
+#secbar .seg button:first-child{border-radius:10px 0 0 10px;margin-left:0}
+#secbar .seg button:last-child{border-radius:0 10px 10px 0}
+#secbar input[type=range]{flex:1 1 180px;min-width:140px;height:44px;accent-color:var(--acc)}
+#secbar .val{font-size:14px;color:var(--mute);min-width:8.5em;font-variant-numeric:tabular-nums}
+@media(max-width:760px){#secbar{padding:10px 12px}#secbar .seg button{padding:0 12px;font-size:14px}#secbar .flip{order:2;margin-left:auto;padding:0 12px;font-size:14px}#secbar input[type=range]{order:3;flex:1 1 0}#secbar .val{order:4;min-width:0;font-size:13px}}

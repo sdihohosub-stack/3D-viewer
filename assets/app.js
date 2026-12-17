@@ -87,6 +87,8 @@
     $('project').textContent = catalog.project;
     document.title = catalog.project + ' · 3D 뷰어';
     renderList();
+    // 단면 보기: shown on the test project first (or with ?section in the address) until it is approved
+    if (catalog.project === 'test' || /[?&]section\b/.test(location.search)) section.init();
     const want = (location.hash || '').replace('#m-', '');
     const first = catalog.models.find((m) => m.slug === want) || catalog.models[0];
     if (first) select(first);
@@ -178,6 +180,169 @@
   }
   const rot = $('rot');
   rot.addEventListener('click', () => { const on = !mv.autoRotate; mv.autoRotate = on; rot.setAttribute('aria-pressed', String(on)); });
+
+  // ---------- 단면 보기 ----------
+  // model-viewer has no clipping API: reach its three.js scene and renderer through the element's
+  // internal symbols (vendored model-viewer.min.js, so the names cannot change under us).
+  // The cut face is drawn with the back faces of each solid in a flat colour: through the opening
+  // you see the inside of the wall, which reads as a filled section without a stencil buffer.
+  const section = (() => {
+    const AX = {
+      // normal of the kept side when not flipped (the side away from the default camera is kept)
+      // the slider is the depth of the cut, measured from the side that is taken away
+      z: { label: '앞뒤', from: '앞에서', n: [0, 0, -1], hiSide: true },
+      x: { label: '좌우', from: '왼쪽에서', n: [1, 0, 0], hiSide: false },
+      y: { label: '위아래', from: '위에서', n: [0, -1, 0], hiSide: true },
+    };
+    const st = { on: false, axis: 'z', t: 0.5, flip: false };
+    let ui = null, rig = null;
+    const sym = (o, name) => {
+      for (let q = o; q; q = Object.getPrototypeOf(q)) {
+        const s = Object.getOwnPropertySymbols(q).find((s) => s.description === name);
+        if (s) return s;
+      }
+      return null;
+    };
+    const capColor = (c) => {  // flat, toward the accent orange, but each part keeps a trace of its own colour
+      const o = [0.78, 0.12, 0.03], k = 0.7;  // linear #e5612e-ish
+      return [c.r * (1 - k) + o[0] * k, c.g * (1 - k) + o[1] * k, c.b * (1 - k) + o[2] * k];
+    };
+    let shadow = null;  // the baked floor shadow shows the whole model: hide it while cutting
+
+    function build() {  // collect meshes of the loaded model and add one back-face "cap" per mesh
+      const sc = mv[sym(mv, 'scene')], r = mv[sym(mv, 'renderer')];
+      const roots = (sc && sc._models) || [];
+      if (!sc || !r || !r.threeRenderer || !roots.length) return null;
+      // the frame of the cut is model-viewer's own (front = the 정면 view), not the file's root node,
+      // which can carry a rotation (Z-up exports)
+      const root = sc.target || roots[0];
+      root.updateMatrixWorld(true);
+      const meshes = [];
+      for (const m of roots) m.traverse((o) => { if (o.isMesh && !o.userData.ddCap) meshes.push(o); });
+      if (!meshes.length) return null;
+      const inv = root.matrixWorld.clone().invert();
+      const p = root.position.clone(), M = root.matrixWorld.clone();
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const m of meshes) {
+        const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
+        const b = g.boundingBox; M.multiplyMatrices(inv, m.matrixWorld);
+        for (let i = 0; i < 8; i++) {
+          p.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).applyMatrix4(M);
+          lo[0] = Math.min(lo[0], p.x); lo[1] = Math.min(lo[1], p.y); lo[2] = Math.min(lo[2], p.z);
+          hi[0] = Math.max(hi[0], p.x); hi[1] = Math.max(hi[1], p.y); hi[2] = Math.max(hi[2], p.z);
+        }
+      }
+      const plane = { normal: root.position.clone(), constant: 0 };
+      const local = { n: root.position.clone(), p: root.position.clone() };
+      const toWorld = () => {  // the model root can move (camera target), so follow it every frame
+        plane.normal.copy(local.n).transformDirection(root.matrixWorld);
+        plane.constant = -plane.normal.dot(p.copy(local.p).applyMatrix4(root.matrixWorld));
+      };
+      const mats = new Map(), caps = [];
+      for (const m of meshes) {
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        const capMats = list.map((mat) => {
+          if (!mats.has(mat)) {
+            const cap = mat.clone();
+            cap.map = cap.normalMap = cap.roughnessMap = cap.metalnessMap = cap.aoMap = cap.emissiveMap = null;
+            cap.color && cap.color.setRGB(0, 0, 0);
+            if (cap.emissive) cap.emissive.setRGB(...capColor(mat.color || { r: 0.8, g: 0.8, b: 0.8 }));
+            cap.metalness = 0; cap.roughness = 1; cap.envMapIntensity = 0;
+            cap.transparent = false; cap.opacity = 1; cap.side = 1;  // BackSide
+            cap.clippingPlanes = [plane];
+            mats.set(mat, { cap, side: mat.side });
+          }
+          return mats.get(mat).cap;
+        });
+        const c = m.clone(false);
+        c.material = Array.isArray(m.material) ? capMats : capMats[0];
+        c.userData.ddCap = true; c.castShadow = c.receiveShadow = false;
+        c.position.set(0, 0, 0); c.quaternion.set(0, 0, 0, 1); c.scale.set(1, 1, 1);
+        c.onBeforeRender = toWorld;
+        m.add(c); caps.push(c);
+        const prev = m.onBeforeRender;
+        m.userData.ddPrev = prev;
+        m.onBeforeRender = function (...args) { toWorld(); return prev.apply(this, args); };
+      }
+      return { sc, three: r.threeRenderer, root, meshes, caps, mats, plane, local, lo, hi, toWorld };
+    }
+
+    function teardown() {
+      if (!rig) return;
+      for (const c of rig.caps) c.removeFromParent();
+      for (const m of rig.meshes) if (m.userData.ddPrev) { m.onBeforeRender = m.userData.ddPrev; delete m.userData.ddPrev; }
+      for (const [mat, v] of rig.mats) { mat.clippingPlanes = null; mat.side = v.side; mat.needsUpdate = true; v.cap.dispose(); }
+      rig.sc.queueRender();
+      rig = null;
+      if (shadow !== null) { mv.shadowIntensity = shadow; shadow = null; }
+    }
+
+    function apply() {
+      if (!st.on) { teardown(); return; }
+      if (!rig) rig = build();
+      if (!rig) return;
+      rig.three.localClippingEnabled = true;
+      if (shadow === null) { shadow = mv.shadowIntensity; mv.shadowIntensity = 0; }
+      const i = { x: 0, y: 1, z: 2 }[st.axis], a = AX[st.axis].n, s = st.flip ? -1 : 1;
+      const size = rig.hi[i] - rig.lo[i];
+      const pos = AX[st.axis].hiSide ? rig.hi[i] - size * st.t : rig.lo[i] + size * st.t;
+      rig.local.n.set(a[0] * s, a[1] * s, a[2] * s);
+      rig.local.p.set(0, 0, 0).setComponent(i, pos);
+      rig.toWorld();
+      for (const [mat] of rig.mats) {
+        if (!mat.clippingPlanes) { mat.clippingPlanes = [rig.plane]; mat.side = 0; mat.needsUpdate = true; }  // FrontSide
+      }
+      const mm = (size * st.t * 1000).toFixed(1);
+      ui.val.textContent = `${AX[st.axis].from} ${mm} mm`;
+      rig.sc.queueRender();
+    }
+
+    function makeUi() {
+      const nav = document.querySelector('nav');
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.id = 'secbtn'; btn.textContent = '단면'; btn.setAttribute('aria-pressed', 'false');
+      nav.insertBefore(btn, nav.querySelector('.sp'));
+      const bar = document.createElement('div'); bar.id = 'secbar'; bar.hidden = true;
+      bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '단면 보기');
+      const axes = document.createElement('div'); axes.className = 'seg';
+      const axBtns = {};
+      for (const k of ['z', 'x', 'y']) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = AX[k].label;
+        b.setAttribute('aria-pressed', String(k === st.axis));
+        b.addEventListener('click', () => {
+          st.axis = k; st.t = 0.5; range.value = 500;
+          for (const [kk, bb] of Object.entries(axBtns)) bb.setAttribute('aria-pressed', String(kk === k));
+          apply();
+        });
+        axBtns[k] = b; axes.append(b);
+      }
+      const range = document.createElement('input');
+      range.type = 'range'; range.min = 0; range.max = 1000; range.value = 500; range.setAttribute('aria-label', '자르는 위치');
+      range.addEventListener('input', () => { st.t = range.value / 1000; try { apply(); } catch (e) { console.warn('section', e); } });
+      const val = document.createElement('output'); val.className = 'val';
+      const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'flip'; flip.textContent = '반대쪽 보기';
+      flip.addEventListener('click', () => { st.flip = !st.flip; flip.setAttribute('aria-pressed', String(st.flip)); apply(); });
+      flip.setAttribute('aria-pressed', 'false');
+      bar.append(axes, range, val, flip);
+      nav.parentNode.insertBefore(bar, nav);
+      btn.addEventListener('click', () => {
+        st.on = !st.on;
+        btn.setAttribute('aria-pressed', String(st.on)); bar.hidden = !st.on;
+        if (st.on && mv.autoRotate) {  // stop turning and face the side that gets cut away
+          mv.autoRotate = false; $('rot').setAttribute('aria-pressed', 'false');
+          mv.cameraOrbit = '-35deg 72deg auto'; mv.cameraTarget = 'auto auto auto';
+        }
+        try { apply(); } catch (e) { console.warn('section', e); }
+      });
+      ui = { btn, bar, val };
+    }
+
+    return {
+      init() { if (!ui) makeUi(); },
+      modelChanged() { try { teardown(); } catch (_) {} rig = null; if (st.on) { try { apply(); } catch (e) { console.warn('section', e); } } },
+    };
+  })();
+  mv.addEventListener('load', () => section.modelChanged());
 
   if (!window.crypto || !crypto.subtle) {
     $('err').textContent = '이 브라우저에서는 열 수 없습니다. 최신 크롬·엣지·사파리로 열어 주세요.';
